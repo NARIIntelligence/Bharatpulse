@@ -158,10 +158,26 @@ export default function App() {
             {/* Independent Field Agent Collection Portal */}
             <Route path="/field-agent/login" element={<FieldAgentLoginPage />} />
             <Route
-              path="/field-agent/*"
+              path="/field-agent/dashboard"
               element={
                 <RoleProtectedRoute allowedRole="field_agent" loginPath="/field-agent/login">
                   <FieldAgentPortal />
+                </RoleProtectedRoute>
+              }
+            />
+            <Route
+              path="/field-agent"
+              element={
+                <RoleProtectedRoute allowedRole="field_agent" loginPath="/field-agent/login">
+                  <Navigate to="/field-agent/dashboard" replace />
+                </RoleProtectedRoute>
+              }
+            />
+            <Route
+              path="/field-agent/*"
+              element={
+                <RoleProtectedRoute allowedRole="field_agent" loginPath="/field-agent/login">
+                  <Navigate to="/field-agent/dashboard" replace />
                 </RoleProtectedRoute>
               }
             />

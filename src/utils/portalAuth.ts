@@ -15,7 +15,7 @@ export function getDashboardPathForRole(role: UserRole): string {
     case 'distributor':
       return '/distributor';
     case 'field_agent':
-      return '/field-agent';
+      return '/field-agent/dashboard';
     case 'retailer':
       return '/retailer';
     case 'manufacturer':
@@ -63,10 +63,11 @@ export interface PortalAccessDecision {
  * Pure role-isolation evaluator used by both backend /api/auth/verify-role
  * and frontend login/route guards.
  * Strictly enforces 1-to-1 role-to-portal isolation:
- * - Admin cannot log into Distributor, Retailer, or Manufacturer portals.
- * - Distributor cannot access Retailer, Manufacturer, or Admin portals.
- * - Retailer cannot access Distributor, Admin, or Manufacturer portals.
- * - Manufacturer cannot access Distributor, Retailer, or Admin portals.
+ * - Admin cannot log into Distributor, Field Agent, Retailer, or Manufacturer portals.
+ * - Distributor cannot access Field Agent, Retailer, Manufacturer, or Admin portals.
+ * - Field Agent cannot access Distributor, Retailer, Manufacturer, or Admin portals.
+ * - Retailer cannot access Distributor, Field Agent, Admin, or Manufacturer portals.
+ * - Manufacturer cannot access Distributor, Field Agent, Retailer, or Admin portals.
  */
 export function evaluatePortalAccess(params: {
   userRole: UserRole | null | undefined;
@@ -114,7 +115,7 @@ export interface ParsedLoginIdentifier {
 }
 
 /**
- * Classifies user login identifier for Retailer (mobile or email)
+ * Classifies user login identifier for Field Agent, Retailer (mobile or email),
  * and Distributor (email or authorized login ID) login pages.
  */
 export function parseLoginIdentifier(raw: string): ParsedLoginIdentifier {
@@ -138,6 +139,90 @@ export function parseLoginIdentifier(raw: string): ParsedLoginIdentifier {
   }
 
   return { kind: 'login_id', normalized: trimmed.toLowerCase() };
+}
+
+export type FieldAgentLoginValidationResult =
+  | { ok: true; email: string }
+  | { ok: false; field: 'identifier' | 'password'; error: string };
+
+/**
+ * Validates Field Agent login form input cleanly before invoking Firebase Auth.
+ * Existing Field Agent accounts authenticate with Firebase Email/Password or Google.
+ */
+export function validateFieldAgentLoginInput(
+  rawIdentifier: string,
+  password: string
+): FieldAgentLoginValidationResult {
+  const parsed = parseLoginIdentifier(rawIdentifier);
+
+  if (parsed.kind === 'empty') {
+    return {
+      ok: false,
+      field: 'identifier',
+      error: 'Enter your registered email address or 10-digit mobile number.',
+    };
+  }
+
+  if (parsed.kind === 'indian_mobile') {
+    return {
+      ok: false,
+      field: 'identifier',
+      error: `Mobile number detected (${parsed.e164Phone}). Field Agent password sign-in requires the email address registered by your distributor.`,
+    };
+  }
+
+  if (parsed.kind !== 'email') {
+    return {
+      ok: false,
+      field: 'identifier',
+      error: 'Enter a valid registered email address (for example, agent@company.com).',
+    };
+  }
+
+  if (!password) {
+    return {
+      ok: false,
+      field: 'password',
+      error: 'Enter your password to sign in.',
+    };
+  }
+
+  return { ok: true, email: parsed.normalized };
+}
+
+/**
+ * Translates raw Firebase Auth error codes/messages into concise, user-friendly copy.
+ */
+export function formatAuthErrorMessage(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const text = raw.trim();
+  if (!text) return null;
+  const lower = text.toLowerCase();
+
+  if (
+    lower.includes('auth/invalid-credential') ||
+    lower.includes('auth/wrong-password') ||
+    lower.includes('auth/user-not-found') ||
+    lower.includes('invalid_login_credentials')
+  ) {
+    return 'Incorrect email or password. Check your credentials or use Forgot Password to reset access.';
+  }
+  if (lower.includes('auth/invalid-email')) {
+    return 'The email address format is invalid. Enter your registered field agent email.';
+  }
+  if (lower.includes('auth/too-many-requests')) {
+    return 'Too many unsuccessful sign-in attempts. Wait a few minutes or reset your password.';
+  }
+  if (lower.includes('auth/user-disabled')) {
+    return 'This account has been disabled. Contact your distributor or platform administrator.';
+  }
+  if (lower.includes('auth/network-request-failed')) {
+    return 'Network error while contacting authentication servers. Check your connection and try again.';
+  }
+  if (lower.includes('auth/popup-closed-by-user') || lower.includes('auth/cancelled-popup-request')) {
+    return 'Google sign-in popup was closed before completion. Try again or sign in with email and password.';
+  }
+  return text;
 }
 
 export function resolveSafePostLoginPath(params: {

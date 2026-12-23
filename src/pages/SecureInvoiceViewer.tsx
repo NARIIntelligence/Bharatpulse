@@ -9,6 +9,7 @@ import {
 } from '../services/apiClient';
 import type { Invoice } from '../types/domain';
 import { formatINR } from '../utils/invoiceLogic';
+import { getDashboardPathForRole } from '../utils/portalAuth';
 import { PaymentStatusText, ProcessingStatusText } from '../components/StatusText';
 import { PdfDocumentViewer } from '../components/PdfDocumentViewer';
 
@@ -110,7 +111,7 @@ export function SecureInvoiceViewer() {
       <header className="bg-white border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <Link
-            to={profile ? `/${profile.role}` : '/'}
+            to={profile ? getDashboardPathForRole(profile.role) : '/'}
             className="text-base font-bold text-navy-900 font-display whitespace-nowrap shrink-0"
           >
             RetailPulse AI
@@ -122,7 +123,7 @@ export function SecureInvoiceViewer() {
         </div>
         {profile ? (
           <Link
-            to={`/${profile.role}`}
+            to={getDashboardPathForRole(profile.role)}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-navy-800 hover:underline whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />

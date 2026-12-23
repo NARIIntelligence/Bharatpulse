@@ -2236,7 +2236,8 @@ async function startServer(): Promise<void> {
         if (!ALL_USER_ROLES.includes(expectedRoleRaw as UserRole)) {
           res.status(400).json({
             ok: false,
-            error: 'Invalid or missing expected_role. Must be admin, distributor, retailer, or manufacturer.',
+            error:
+              'Invalid or missing expected_role. Must be admin, distributor, field_agent, retailer, or manufacturer.',
           });
           return;
         }
@@ -2267,6 +2268,23 @@ async function startServer(): Promise<void> {
             authorized_dashboard: getDashboardPathForRole(userProfile.role),
           });
           return;
+        }
+
+        // Enforce active field agent status when linked to a field_agents record
+        if (expectedRole === 'field_agent' && userProfile.entity_id) {
+          const agentDoc = await fsGetDoc<FieldAgent>(
+            fsCfg,
+            idToken,
+            'field_agents',
+            userProfile.entity_id
+          ).catch(() => null);
+          if (agentDoc && agentDoc.status && agentDoc.status !== 'active') {
+            res.status(403).json({
+              ok: false,
+              error: `Field agent profile (${agentDoc.name || authUser.email}) is currently ${agentDoc.status}. Contact your distributor.`,
+            });
+            return;
+          }
         }
 
         // Enforce entity isolation checks for manufacturer accounts

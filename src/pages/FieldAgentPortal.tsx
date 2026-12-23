@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -66,6 +67,11 @@ function formatInr(amount: number): string {
 
 export function FieldAgentPortal() {
   const { profile, logout } = useAuth();
+  const navigate = useNavigate();
+  const handleSignOut = useCallback(async () => {
+    await logout();
+    navigate('/field-agent/login', { replace: true });
+  }, [logout, navigate]);
   const [agent, setAgent] = useState<FieldAgent | null>(null);
   const [retailers, setRetailers] = useState<FieldAgentAssignedRetailerItem[]>([]);
   const [dashboard, setDashboard] = useState<FieldAgentCollectionDashboardResponse | null>(null);
@@ -430,7 +436,7 @@ export function FieldAgentPortal() {
             </button>
             <button
               type="button"
-              onClick={logout}
+              onClick={() => void handleSignOut()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
             >
               <LogOut className="w-3.5 h-3.5" />

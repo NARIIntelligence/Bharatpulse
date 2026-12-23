@@ -400,19 +400,22 @@ export function DistributorHomepage() {
         </section>
       </main>
 
-      {/* Quiet Footer (No Prominent Admin Exposure on Public Homepage) */}
+      {/* Quiet Footer (Distributor-Focused Homepage) */}
       <footer className="border-t border-slate-200 bg-slate-50">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <span>RetailPulse AI · Automated Distributor Invoice Platform</span>
           <div className="flex flex-wrap items-center justify-center gap-5">
-            <Link to="/distributor/login" className="hover:text-navy-900 transition-colors">
+            <a href="#features" className="hover:text-navy-900 transition-colors">
+              Capabilities
+            </a>
+            <a href="#workflow" className="hover:text-navy-900 transition-colors">
+              How It Works
+            </a>
+            <a href="#security" className="hover:text-navy-900 transition-colors">
+              Vault Security
+            </a>
+            <Link to="/distributor/login" className="font-medium text-slate-700 hover:text-navy-900 transition-colors">
               Distributor Login
-            </Link>
-            <Link to="/retailer/login" className="hover:text-navy-900 transition-colors">
-              Retailer Login
-            </Link>
-            <Link to="/manufacturer/login" className="hover:text-navy-900 transition-colors">
-              Manufacturer Login
             </Link>
           </div>
         </div>
