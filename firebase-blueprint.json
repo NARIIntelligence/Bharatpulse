@@ -1,0 +1,1236 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated platform user with role-based access control bound to admin, distributor, or retailer portal.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "display_name": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "distributor", "retailer", "manufacturer", "field_agent"] },
+        "entity_id": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "suspended", "disabled"] },
+        "phone": { "type": "string", "maxLength": 32 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "display_name", "role", "status", "created_at", "updated_at"]
+    },
+    "EmailRoleBinding": {
+      "title": "EmailRoleBinding",
+      "description": "Admin-provisioned email-to-role binding enabling secure first-time login onboarding without self-assigned roles.",
+      "type": "object",
+      "properties": {
+        "binding_id": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin", "distributor", "retailer", "manufacturer", "field_agent"] },
+        "entity_id": { "type": "string", "maxLength": 128 },
+        "display_name": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["active", "suspended", "disabled"] },
+        "created_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["binding_id", "email", "role", "entity_id", "status", "created_by", "created_at", "updated_at"]
+    },
+    "Distributor": {
+      "title": "Distributor",
+      "description": "Registered distributor organization authorized to upload invoices for assigned retailers.",
+      "type": "object",
+      "properties": {
+        "distributor_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 200 },
+        "gstin": { "type": "string", "maxLength": 15 },
+        "owner_email": { "type": "string", "format": "email", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["distributor_id", "name", "gstin", "owner_email", "status", "created_at", "updated_at"]
+    },
+    "Retailer": {
+      "title": "Retailer",
+      "description": "Registered retailer shop receiving Tally invoices and WhatsApp notifications.",
+      "type": "object",
+      "properties": {
+        "retailer_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shop_name": { "type": "string", "maxLength": 200 },
+        "gstin": { "type": "string", "maxLength": 15 },
+        "owner_email": { "type": "string", "format": "email", "maxLength": 200 },
+        "mobile": { "type": "string", "maxLength": 20 },
+        "mobile_verified": { "type": "boolean" },
+        "address": { "type": "string", "maxLength": 400 },
+        "city": { "type": ["string", "null"], "maxLength": 100 },
+        "district": { "type": ["string", "null"], "maxLength": 100 },
+        "state": { "type": ["string", "null"], "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 10 },
+        "source_invoice_id": { "type": "string", "maxLength": 128 },
+        "is_provisional": { "type": "boolean" },
+        "registration_source": { "type": "string", "enum": ["AUTO_INVOICE_REGISTRATION", "ADMIN_MANUAL", "RETAILER_SIGNUP"] },
+        "registration_status": { "type": "string", "enum": ["AUTO_REGISTERED", "PROVISIONAL", "VERIFIED", "UNVERIFIED"] },
+        "assigned_distributor_id": { "type": "string", "maxLength": 128 },
+        "merged_into_retailer_id": { "type": "string", "maxLength": 128 },
+        "identity_notes": { "type": "string", "maxLength": 400 },
+        "opening_balance": { "type": "number" },
+        "opening_balance_verified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["retailer_id", "shop_name", "mobile", "owner_email", "status", "created_at", "updated_at"]
+    },
+    "RetailerIdentityKey": {
+      "title": "RetailerIdentityKey",
+      "description": "Atomic cross-distributor uniqueness lock mapping canonical GSTIN/mobile/composite key to a single Retailer ID.",
+      "type": "object",
+      "properties": {
+        "key_id": { "type": "string", "maxLength": 128 },
+        "key_type": { "type": "string", "enum": ["GSTIN", "MOBILE", "COMPOSITE"] },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "shop_name": { "type": "string", "maxLength": 200 },
+        "gstin": { "type": "string", "maxLength": 15 },
+        "is_provisional": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key_id", "key_type", "retailer_id", "shop_name", "created_at", "updated_at"]
+    },
+    "DistributorRetailerMapping": {
+      "title": "DistributorRetailerMapping",
+      "description": "Many-to-many relationship linking a distributor and a retailer with mapping provenance and cumulative invoice counters.",
+      "type": "object",
+      "properties": {
+        "mapping_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "distributor_name": { "type": "string", "maxLength": 200 },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "retailer_name": { "type": "string", "maxLength": 200 },
+        "retailer_gstin": { "type": "string", "maxLength": 15 },
+        "source_invoice_id": { "type": "string", "maxLength": 128 },
+        "mapping_source": {
+          "type": "string",
+          "enum": ["GSTIN", "MOBILE", "SHOP_NAME_ADDRESS_PINCODE", "EXISTING_ACCOUNT", "PROVISIONAL_AUTO_CREATED", "MANUAL", "NONE"]
+        },
+        "mapping_confidence": { "type": "number" },
+        "first_invoice_date": { "type": "string", "maxLength": 40 },
+        "last_invoice_date": { "type": "string", "maxLength": 40 },
+        "total_invoice_count": { "type": "number" },
+        "total_invoice_value": { "type": "number" },
+        "relationship_status": { "type": "string", "enum": ["ACTIVE", "PROVISIONAL", "INACTIVE"] },
+        "mapping_status": { "type": "string", "enum": ["PENDING", "MAPPED", "AUTO_REGISTERED_AND_MAPPED", "SELLER_DISTRIBUTOR_MISMATCH", "UNMATCHED_EXCEPTION"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "mapping_id",
+        "distributor_id",
+        "retailer_id",
+        "mapping_source",
+        "mapping_confidence",
+        "first_invoice_date",
+        "last_invoice_date",
+        "total_invoice_count",
+        "total_invoice_value",
+        "relationship_status",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "Manufacturer": {
+      "title": "Manufacturer",
+      "description": "Enterprise manufacturer tenant with authorized brand scope, category permissions, report permissions, and k-anonymity threshold.",
+      "type": "object",
+      "properties": {
+        "manufacturer_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 200 },
+        "gstin": { "type": "string", "maxLength": 15 },
+        "category": { "type": "string", "maxLength": 100 },
+        "authorized_brands": { "type": "array" },
+        "product_categories": { "type": "array" },
+        "authorized_user_emails": { "type": "array" },
+        "report_permissions": { "type": "array" },
+        "privacy_min_retailers": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "suspended", "disabled"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["manufacturer_id", "name", "status", "created_at", "updated_at"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Permanent distributor invoice record with AI-extracted GST metadata, SHA-256 hash, visibility controls, and delivery status.",
+      "type": "object",
+      "properties": {
+        "invoice_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "distributor_name": { "type": "string", "maxLength": 200 },
+        "seller_gstin": { "type": "string", "maxLength": 15 },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "retailer_name": { "type": "string", "maxLength": 200 },
+        "buyer_gstin": { "type": "string", "maxLength": 15 },
+        "retailer_match_method": {
+          "type": "string",
+          "enum": ["GSTIN", "MOBILE", "SHOP_NAME_ADDRESS_PINCODE", "EXISTING_ACCOUNT", "PROVISIONAL_AUTO_CREATED", "MANUAL", "NONE"]
+        },
+        "retailer_match_confidence": { "type": "number" },
+        "mapping_id": { "type": "string", "maxLength": 128 },
+        "mapping_status": {
+          "type": "string",
+          "enum": ["PENDING", "MAPPED", "AUTO_REGISTERED_AND_MAPPED", "SELLER_DISTRIBUTOR_MISMATCH", "UNMATCHED_EXCEPTION"]
+        },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_name": { "type": "string", "maxLength": 200 },
+        "invoice_number": { "type": "string", "maxLength": 80 },
+        "invoice_date": { "type": "string", "maxLength": 40 },
+        "due_date": { "type": "string", "maxLength": 40 },
+        "payment_terms": { "type": "string", "maxLength": 120 },
+        "invoice_amount": { "type": ["number", "null"] },
+        "previous_outstanding": { "type": ["number", "null"] },
+        "verified_payments_applied": { "type": "number" },
+        "approved_adjustments_applied": { "type": "number" },
+        "total_pending_amount": { "type": ["number", "null"] },
+        "balance_status": { "type": "string", "enum": ["RECONCILED", "NOT_RECONCILED"] },
+        "reconciliation_required": { "type": "boolean" },
+        "is_duplicate": { "type": "boolean" },
+        "pipeline_stage": {
+          "type": "string",
+          "enum": [
+            "UPLOADED",
+            "UPLOAD_RECEIVED",
+            "PROCESSING",
+            "AI_EXTRACTION_STARTED",
+            "AI_EXTRACTION_COMPLETED",
+            "RETAILER_IDENTIFIED",
+            "INVOICE_VALIDATED",
+            "DUPLICATE_CHECK_COMPLETED",
+            "PENDING_AMOUNT_CALCULATED",
+            "VALIDATION_COMPLETED",
+            "SELLER_DISTRIBUTOR_MISMATCH",
+            "UNMATCHED_EXCEPTION",
+            "TEST_DOCUMENT_BLOCKED",
+            "NEEDS_RETRY",
+            "WHATSAPP_QUEUED",
+            "WHATSAPP_SENT",
+            "DELIVERED",
+            "WHATSAPP_DELIVERED",
+            "EXTRACTION_FAILED",
+            "PROCESSING_FAILED",
+            "MANUAL_REVIEW_REQUIRED",
+            "TERMINAL_EXCEPTION",
+            "FAILED"
+          ]
+        },
+        "extraction_provider": { "type": "string", "maxLength": 64 },
+        "extraction_model": { "type": "string", "maxLength": 128 },
+        "extraction_confidence": { "type": "number" },
+        "extraction_status": { "type": "string", "enum": ["PENDING", "COMPLETED", "NEEDS_RETRY", "EXTRACTION_FAILED"] },
+        "validation_status": { "type": "string", "enum": ["VALID", "VALIDATION_WARNING", "INVALID", "INCOMPLETE"] },
+        "document_type": { "type": "string", "enum": ["PRODUCTION_INVOICE", "TEST_DOCUMENT", "DRAFT_SAMPLE"] },
+        "processing_version": { "type": "string", "maxLength": 24 },
+        "idempotency_key": { "type": "string", "maxLength": 128 },
+        "whatsapp_message_preview": { "type": "string", "maxLength": 2000 },
+        "whatsapp_api_response": { "type": "string", "maxLength": 1000 },
+        "extracted_data": { "type": "object" },
+        "original_file_path": { "type": "string", "maxLength": 500 },
+        "storage_path": { "type": "string", "maxLength": 500 },
+        "storage_bucket": { "type": "string", "maxLength": 160 },
+        "original_file_name": { "type": "string", "maxLength": 260 },
+        "original_file_mime": { "type": "string", "maxLength": 120 },
+        "content_type": { "type": "string", "maxLength": 120 },
+        "file_size": { "type": "number" },
+        "upload_id": { "type": "string", "maxLength": 128 },
+        "document_storage_status": { "type": "string", "enum": ["PENDING", "VERIFIED", "MISSING", "CORRUPTED"] },
+        "upload_status": { "type": "string", "enum": ["UPLOADING", "UPLOADED", "COMPLETED", "FAILED"] },
+        "whatsapp_document_status": { "type": "string", "enum": ["NOT_SENT", "PENDING", "DOCUMENT_PREPARED", "ATTACHED_QUEUED", "ATTACHED_SENT", "DELIVERED", "BLOCKED", "DOCUMENT_MISSING", "DELIVERY_BLOCKED", "FAILED", "SKIPPED_TEST_DOCUMENT"] },
+        "uploaded_at": { "type": "string", "format": "date-time" },
+        "file_hash": { "type": "string", "maxLength": 128 },
+        "processing_status": { "type": "string", "enum": ["UPLOADED", "PROCESSING", "COMPLETED", "VERIFIED", "NEEDS_RETRY", "EXTRACTION_FAILED", "NEEDS_REVIEW", "FAILED"] },
+        "whatsapp_status": { "type": "string", "enum": ["NOT_SENT", "QUEUED", "DOCUMENT_PREPARED", "SENT", "DELIVERED", "READ", "FAILED", "RETRY_PENDING", "PROCESS_FAILED", "DOCUMENT_MISSING", "DELIVERY_BLOCKED", "BLOCKED_UNVERIFIED_RECIPIENT", "SKIPPED_TEST_DOCUMENT"] },
+        "payment_status": { "type": "string", "enum": ["PENDING_EXTRACTION", "UNPAID", "PENDING_VERIFICATION", "PARTIAL", "PAID"] },
+        "distributor_visibility": { "type": "boolean" },
+        "duplicate_flags": { "type": "array" },
+        "validation_errors": { "type": "array" },
+        "fraud_alerts": { "type": "array" },
+        "retry_count": { "type": "number" },
+        "next_retry_at": { "type": "string", "maxLength": 64 },
+        "last_error": { "type": "string", "maxLength": 500 },
+        "hidden_by": { "type": "string", "maxLength": 128 },
+        "hidden_at": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "created_by": { "type": "string", "maxLength": 128 }
+      },
+      "required": [
+        "invoice_id",
+        "distributor_id",
+        "invoice_number",
+        "invoice_date",
+        "invoice_amount",
+        "original_file_path",
+        "file_hash",
+        "processing_status",
+        "whatsapp_status",
+        "payment_status",
+        "distributor_visibility",
+        "created_at",
+        "updated_at",
+        "created_by"
+      ]
+    },
+    "InvoiceItem": {
+      "title": "InvoiceItem",
+      "description": "Normalized product line item belonging to a permanent invoice record.",
+      "type": "object",
+      "properties": {
+        "item_id": { "type": "string", "maxLength": 128 },
+        "invoice_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "product_name": { "type": "string", "maxLength": 240 },
+        "sku_or_hsn": { "type": "string", "maxLength": 64 },
+        "quantity": { "type": "number" },
+        "unit_price": { "type": "number" },
+        "discount": { "type": "number" },
+        "taxable_value": { "type": "number" },
+        "cgst": { "type": "number" },
+        "sgst": { "type": "number" },
+        "igst": { "type": "number" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["item_id", "invoice_id", "distributor_id", "product_name", "quantity", "unit_price", "created_at"]
+    },
+    "InvoiceEvent": {
+      "title": "InvoiceEvent",
+      "description": "Immutable lifecycle event attached to an invoice.",
+      "type": "object",
+      "properties": {
+        "event_id": { "type": "string", "maxLength": 128 },
+        "invoice_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "event_type": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 500 },
+        "actor_uid": { "type": "string", "maxLength": 128 },
+        "actor_role": { "type": "string", "maxLength": 32 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["event_id", "invoice_id", "distributor_id", "event_type", "description", "actor_uid", "created_at"]
+    },
+    "WhatsAppLog": {
+      "title": "WhatsAppLog",
+      "description": "Zoho CPaaS WhatsApp dispatch record tracking message_id, request_id, retries, and idempotency reference.",
+      "type": "object",
+      "properties": {
+        "log_id": { "type": "string", "maxLength": 128 },
+        "invoice_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "invoice_number": { "type": "string", "maxLength": 80 },
+        "retailer_name": { "type": "string", "maxLength": 200 },
+        "invoice_amount": { "type": ["number", "null"] },
+        "recipient_phone": { "type": "string", "maxLength": 32 },
+        "template_key": { "type": "string", "maxLength": 128 },
+        "client_reference": { "type": "string", "maxLength": 128 },
+        "zoho_message_id": { "type": "string", "maxLength": 160 },
+        "provider_message_id": { "type": "string", "maxLength": 160 },
+        "zoho_request_id": { "type": "string", "maxLength": 160 },
+        "document_name": { "type": "string", "maxLength": 260 },
+        "document_storage_path": { "type": "string", "maxLength": 500 },
+        "message_type": { "type": "string", "maxLength": 64 },
+        "secure_invoice_link": { "type": "string", "maxLength": 800 },
+        "status": { "type": "string", "enum": ["QUEUED", "DOCUMENT_PREPARED", "SENT", "DELIVERED", "READ", "FAILED", "RETRY_PENDING", "PROCESS_FAILED", "DOCUMENT_MISSING", "DELIVERY_BLOCKED", "BLOCKED_UNVERIFIED_RECIPIENT", "SKIPPED_TEST_DOCUMENT"] },
+        "error_message": { "type": "string", "maxLength": 500 },
+        "failure_reason": { "type": "string", "maxLength": 500 },
+        "api_response": { "type": "string", "maxLength": 1000 },
+        "last_event_key": { "type": "string", "maxLength": 180 },
+        "sent_at": { "type": "string", "format": "date-time" },
+        "delivered_at": { "type": "string", "format": "date-time" },
+        "read_at": { "type": "string", "format": "date-time" },
+        "failed_at": { "type": "string", "format": "date-time" },
+        "next_retry_at": { "type": "string", "maxLength": 64 },
+        "attempt_count": { "type": "number" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["log_id", "invoice_id", "distributor_id", "recipient_phone", "client_reference", "status", "attempt_count", "created_at", "updated_at"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Retailer payment confirmation submission requiring authorized admin or gateway verification.",
+      "type": "object",
+      "properties": {
+        "payment_id": { "type": "string", "maxLength": 128 },
+        "invoice_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "enum": ["CASH", "UPI", "NEFT", "RTGS", "IMPS", "BANK_TRANSFER", "CHEQUE", "GATEWAY", "OTHER"] },
+        "reference_number": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["SUBMITTED", "VERIFIED", "REJECTED"] },
+        "submitted_by": { "type": "string", "maxLength": 128 },
+        "verified_by": { "type": "string", "maxLength": 128 },
+        "verified_at": { "type": "string", "format": "date-time" },
+        "payment_date": { "type": "string", "maxLength": 32 },
+        "collection_id": { "type": "string", "maxLength": 128 },
+        "agent_id": { "type": "string", "maxLength": 128 },
+        "agent_name": { "type": "string", "maxLength": 160 },
+        "allocation_status": { "type": "string", "enum": ["ALLOCATED", "PARTIALLY_ALLOCATED", "UNALLOCATED"] },
+        "allocated_amount": { "type": "number" },
+        "unallocated_amount": { "type": "number" },
+        "allocation_policy": { "type": "string", "enum": ["MANUAL", "OLDEST_FIRST", "DIRECT_INVOICE", "UNALLOCATED", "ADJUSTMENT_REALLOCATION"] },
+        "is_advance": { "type": "boolean" },
+        "receipt_number": { "type": "string", "maxLength": 64 },
+        "invoice_allocations_summary": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["payment_id", "invoice_id", "distributor_id", "retailer_id", "amount", "method", "reference_number", "status", "submitted_by", "created_at", "updated_at"]
+    },
+    "PaymentAllocation": {
+      "title": "PaymentAllocation",
+      "description": "Audited bill-wise mapping linking a verified payment to one or more distributor invoices.",
+      "type": "object",
+      "properties": {
+        "allocation_id": { "type": "string", "maxLength": 128 },
+        "payment_id": { "type": "string", "maxLength": 128 },
+        "collection_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "invoice_id": { "type": "string", "maxLength": 128 },
+        "invoice_number": { "type": "string", "maxLength": 80 },
+        "allocated_amount": { "type": "number" },
+        "allocation_policy": { "type": "string", "enum": ["MANUAL", "OLDEST_FIRST", "DIRECT_INVOICE", "UNALLOCATED", "ADJUSTMENT_REALLOCATION"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVERSED"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "created_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "reversed_by": { "type": "string", "maxLength": 128 },
+        "reversed_at": { "type": "string", "format": "date-time" },
+        "reversal_reason": { "type": "string", "maxLength": 400 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["allocation_id", "payment_id", "distributor_id", "retailer_id", "invoice_id", "allocated_amount", "allocation_policy", "status", "created_by", "created_at", "updated_at"]
+    },
+    "CreditAdjustment": {
+      "title": "CreditAdjustment",
+      "description": "Admin-approved credit note, payment adjustment, or verified opening balance used in retailer pending balance calculation.",
+      "type": "object",
+      "properties": {
+        "adjustment_id": { "type": "string", "maxLength": 128 },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "invoice_id": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["CREDIT_NOTE", "ADJUSTMENT", "OPENING_BALANCE"] },
+        "amount": { "type": "number" },
+        "reference_number": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["APPROVED", "VOIDED"] },
+        "approved_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adjustment_id", "retailer_id", "type", "amount", "reference_number", "reason", "status", "approved_by", "created_at", "updated_at"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only enterprise audit trail capturing invoice visibility hides, admin overrides, deletions, and configuration updates.",
+      "type": "object",
+      "properties": {
+        "audit_id": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 100 },
+        "entity_type": { "type": "string", "maxLength": 64 },
+        "entity_id": { "type": "string", "maxLength": 128 },
+        "actor_uid": { "type": "string", "maxLength": 128 },
+        "actor_email": { "type": "string", "maxLength": 200 },
+        "actor_role": { "type": "string", "maxLength": 32 },
+        "details": { "type": "string", "maxLength": 600 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["audit_id", "action", "entity_type", "entity_id", "actor_uid", "actor_role", "details", "created_at"]
+    },
+    "SystemSetting": {
+      "title": "SystemSetting",
+      "description": "Non-secret platform configuration for WhatsApp templates, notification rules, payment instructions, and retention policies.",
+      "type": "object",
+      "properties": {
+        "setting_id": { "type": "string", "maxLength": 128 },
+        "zoho_agent_alias": { "type": "string", "maxLength": 128 },
+        "whatsapp_from_number": { "type": "string", "maxLength": 32 },
+        "whatsapp_template_key": { "type": "string", "maxLength": 160 },
+        "whatsapp_template_body": { "type": "string", "maxLength": 1500 },
+        "auto_send_on_verify": { "type": "boolean" },
+        "block_duplicate_whatsapp": { "type": "boolean" },
+        "retention_days": { "type": "number" },
+        "privacy_min_retailers": { "type": "number" },
+        "distributor_registration_enabled": { "type": "boolean" },
+        "upi_id": { "type": "string", "maxLength": 128 },
+        "upi_receiver_name": { "type": "string", "maxLength": 160 },
+        "upi_qr_storage_path": { "type": "string", "maxLength": 500 },
+        "upi_qr_file_name": { "type": "string", "maxLength": 200 },
+        "annual_subscription_price": { "type": "number" },
+        "free_trial_months": { "type": "number" },
+        "subscription_grace_days": { "type": "number" },
+        "renewal_reminder_enabled": { "type": "boolean" },
+        "subscription_access_policy": { "type": "string", "enum": ["READ_ONLY_GRACE", "BLOCK_UPLOADS_ON_EXPIRY", "FULL_RESTRICT_AFTER_GRACE"] },
+        "payment_instructions": { "type": "string", "maxLength": 1000 },
+        "updated_by": { "type": "string", "maxLength": 128 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["setting_id", "updated_by", "updated_at"]
+    },
+    "InvoiceProcessingJob": {
+      "title": "InvoiceProcessingJob",
+      "description": "Persistent idempotent processing queue record tracking SHA-256 hash, processing version, retries, and quota cooldown windows.",
+      "type": "object",
+      "properties": {
+        "job_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoice_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "file_hash": { "type": "string", "maxLength": 128 },
+        "processing_version": { "type": "string", "maxLength": 24 },
+        "idempotency_key": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["QUEUED", "RUNNING", "COMPLETED", "NEEDS_RETRY", "FAILED"] },
+        "provider": { "type": "string", "maxLength": 64 },
+        "model": { "type": "string", "maxLength": 128 },
+        "attempt_count": { "type": "number" },
+        "quota_exhausted": { "type": "boolean" },
+        "next_retry_at": { "type": "string", "maxLength": 64 },
+        "last_error": { "type": "string", "maxLength": 500 },
+        "error_code": { "type": "string", "maxLength": 80 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["job_id", "invoice_id", "distributor_id", "file_hash", "processing_version", "idempotency_key", "status", "attempt_count", "created_at", "updated_at"]
+    },
+    "InvoiceExtractionLog": {
+      "title": "InvoiceExtractionLog",
+      "description": "Append-only extraction attempt audit log storing provider, model, latency, confidence, and quota/rate-limit diagnostics.",
+      "type": "object",
+      "properties": {
+        "log_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoice_id": { "type": "string", "maxLength": 128 },
+        "job_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "provider": { "type": "string", "maxLength": 64 },
+        "model": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["SUCCESS", "RATE_LIMITED", "QUOTA_EXHAUSTED", "FAILED", "SKIPPED_CIRCUIT_OPEN"] },
+        "duration_ms": { "type": "number" },
+        "confidence": { "type": ["number", "null"] },
+        "error_code": { "type": "string", "maxLength": 80 },
+        "error_message": { "type": "string", "maxLength": 500 },
+        "retry_after_ms": { "type": "number" },
+        "quota_exhausted": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["log_id", "invoice_id", "distributor_id", "provider", "model", "status", "duration_ms", "created_at"]
+    },
+    "ManufacturerUser": {
+      "title": "ManufacturerUser",
+      "description": "Authorized user account linked to a manufacturer organization.",
+      "type": "object",
+      "properties": {
+        "manufacturer_user_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "display_name": { "type": "string", "maxLength": 160 },
+        "job_title": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "suspended", "disabled"] },
+        "created_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["manufacturer_user_id", "manufacturer_id", "email", "display_name", "status", "created_by", "created_at", "updated_at"]
+    },
+    "ManufacturerBrandPermission": {
+      "title": "ManufacturerBrandPermission",
+      "description": "Explicit brand and category authorization boundary for a manufacturer.",
+      "type": "object",
+      "properties": {
+        "permission_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "allowed_categories": { "type": "array" },
+        "report_permissions": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "suspended", "disabled"] },
+        "updated_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["permission_id", "manufacturer_id", "brand", "allowed_categories", "report_permissions", "status", "updated_by", "created_at", "updated_at"]
+    },
+    "ProductMaster": {
+      "title": "ProductMaster",
+      "description": "Canonical brand-to-category-to-SKU product master record.",
+      "type": "object",
+      "properties": {
+        "product_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "subcategory": { "type": "string", "maxLength": 120 },
+        "product_name": { "type": "string", "maxLength": 240 },
+        "sku_code": { "type": "string", "maxLength": 80 },
+        "hsn_code": { "type": "string", "maxLength": 24 },
+        "pack_size": { "type": "string", "maxLength": 64 },
+        "mrp": { "type": "number" },
+        "status": { "type": "string", "enum": ["ACTIVE", "ARCHIVED"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["product_id", "manufacturer_id", "brand", "category", "subcategory", "product_name", "status", "created_at", "updated_at"]
+    },
+    "ProductAlias": {
+      "title": "ProductAlias",
+      "description": "Invoice line-item alias mapping with human-review queue for uncertain brand detections.",
+      "type": "object",
+      "properties": {
+        "alias_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "raw_text": { "type": "string", "maxLength": 260 },
+        "normalized_key": { "type": "string", "maxLength": 200 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "subcategory": { "type": "string", "maxLength": 120 },
+        "product_id": { "type": "string", "maxLength": 128 },
+        "canonical_product_name": { "type": "string", "maxLength": 240 },
+        "hsn_code": { "type": "string", "maxLength": 24 },
+        "confidence": { "type": "number" },
+        "review_status": { "type": "string", "enum": ["VERIFIED", "UNCERTAIN_REQUIRES_REVIEW", "REJECTED"] },
+        "sample_count": { "type": "number" },
+        "reviewed_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["alias_id", "raw_text", "normalized_key", "confidence", "review_status", "sample_count", "created_at", "updated_at"]
+    },
+    "ProductCategory": {
+      "title": "ProductCategory",
+      "description": "Structured retail product category and subcategory taxonomy.",
+      "type": "object",
+      "properties": {
+        "category_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category_name": { "type": "string", "maxLength": 120 },
+        "subcategories": { "type": "array" },
+        "default_hsn_prefixes": { "type": "array" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category_id", "category_name", "subcategories", "status", "created_at", "updated_at"]
+    },
+    "AnalyticsDailyProduct": {
+      "title": "AnalyticsDailyProduct",
+      "description": "Sanitized daily product sales aggregate scoped by manufacturer_id with zero PII.",
+      "type": "object",
+      "properties": {
+        "agg_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "subcategory": { "type": "string", "maxLength": 120 },
+        "product_name": { "type": "string", "maxLength": 240 },
+        "sku_or_hsn": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "maxLength": 16 },
+        "month": { "type": "string", "maxLength": 12 },
+        "state": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "total_sales_value": { "type": "number" },
+        "total_taxable_value": { "type": "number" },
+        "total_gst_value": { "type": "number" },
+        "total_quantity": { "type": "number" },
+        "invoice_count": { "type": "number" },
+        "distinct_retailer_count": { "type": "number" },
+        "distinct_distributor_count": { "type": "number" },
+        "privacy_threshold_met": { "type": "boolean" },
+        "confidence_score": { "type": "number" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["agg_id", "manufacturer_id", "brand", "category", "product_name", "date", "month", "state", "district", "total_sales_value", "total_quantity", "invoice_count", "distinct_retailer_count", "privacy_threshold_met", "updated_at"]
+    },
+    "AnalyticsMonthlyProduct": {
+      "title": "AnalyticsMonthlyProduct",
+      "description": "Sanitized monthly product aggregate scoped by manufacturer_id with zero PII.",
+      "type": "object",
+      "properties": {
+        "agg_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "subcategory": { "type": "string", "maxLength": 120 },
+        "product_name": { "type": "string", "maxLength": 240 },
+        "month": { "type": "string", "maxLength": 12 },
+        "state": { "type": "string", "maxLength": 80 },
+        "total_sales_value": { "type": "number" },
+        "total_quantity": { "type": "number" },
+        "invoice_count": { "type": "number" },
+        "distinct_retailer_count": { "type": "number" },
+        "repeat_retailer_count": { "type": "number" },
+        "distinct_distributor_count": { "type": "number" },
+        "mom_growth_pct": { "type": "number" },
+        "privacy_threshold_met": { "type": "boolean" },
+        "confidence_score": { "type": "number" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["agg_id", "manufacturer_id", "brand", "category", "product_name", "month", "state", "total_sales_value", "total_quantity", "invoice_count", "distinct_retailer_count", "privacy_threshold_met", "updated_at"]
+    },
+    "AnalyticsGeographic": {
+      "title": "AnalyticsGeographic",
+      "description": "Sanitized state, district, city, and pincode-prefix geographic sales aggregate with k-anonymity flag.",
+      "type": "object",
+      "properties": {
+        "geo_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "period_month": { "type": "string", "maxLength": 16 },
+        "state": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "pincode_prefix": { "type": "string", "maxLength": 10 },
+        "area_tier": { "type": "string", "enum": ["METRO_TIER1", "URBAN_TIER2", "SEMI_URBAN_TIER3", "RURAL", "UNCLASSIFIED"] },
+        "total_sales_value": { "type": "number" },
+        "total_quantity": { "type": "number" },
+        "invoice_count": { "type": "number" },
+        "distinct_retailer_count": { "type": "number" },
+        "active_outlet_coverage_pct": { "type": "number" },
+        "distinct_distributor_count": { "type": "number" },
+        "growth_pct": { "type": "number" },
+        "privacy_threshold_met": { "type": "boolean" },
+        "confidence_score": { "type": "number" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["geo_id", "manufacturer_id", "brand", "category", "period_month", "state", "district", "total_sales_value", "total_quantity", "invoice_count", "distinct_retailer_count", "privacy_threshold_met", "updated_at"]
+    },
+    "AnalyticsDistribution": {
+      "title": "AnalyticsDistribution",
+      "description": "Sanitized outlet coverage, repeat purchase, and distributor breadth aggregate.",
+      "type": "object",
+      "properties": {
+        "dist_agg_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "period_month": { "type": "string", "maxLength": 16 },
+        "state": { "type": "string", "maxLength": 80 },
+        "active_distributor_count": { "type": "number" },
+        "active_retailer_count": { "type": "number" },
+        "repeat_retailer_count": { "type": "number" },
+        "new_retailer_count": { "type": "number" },
+        "inactive_retailer_count": { "type": "number" },
+        "avg_order_value": { "type": "number" },
+        "avg_lines_per_order": { "type": "number" },
+        "reorder_rate_pct": { "type": "number" },
+        "white_space_districts": { "type": "number" },
+        "privacy_threshold_met": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dist_agg_id", "manufacturer_id", "brand", "category", "period_month", "state", "active_distributor_count", "active_retailer_count", "privacy_threshold_met", "updated_at"]
+    },
+    "AnalyticsDemand": {
+      "title": "AnalyticsDemand",
+      "description": "Observed distributor-to-retailer purchase demand and clearly labeled estimated demand signals.",
+      "type": "object",
+      "properties": {
+        "demand_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "subcategory": { "type": "string", "maxLength": 120 },
+        "state": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "period_month": { "type": "string", "maxLength": 16 },
+        "observed_purchase_value": { "type": "number" },
+        "observed_purchase_units": { "type": "number" },
+        "estimated_unmet_demand_index": { "type": "number" },
+        "reorder_cycle_days": { "type": "number" },
+        "seasonal_index": { "type": "number" },
+        "velocity_tier": { "type": "string", "enum": ["FAST_MOVING", "STEADY", "SLOW_MOVING", "INSUFFICIENT_DATA"] },
+        "is_estimated": { "type": "boolean" },
+        "privacy_threshold_met": { "type": "boolean" },
+        "confidence_score": { "type": "number" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["demand_id", "manufacturer_id", "brand", "category", "state", "district", "period_month", "observed_purchase_value", "observed_purchase_units", "velocity_tier", "is_estimated", "privacy_threshold_met", "updated_at"]
+    },
+    "AnalyticsForecast": {
+      "title": "AnalyticsForecast",
+      "description": "Estimated 30-day and 90-day demand forecast with explicit confidence bounds and methodology.",
+      "type": "object",
+      "properties": {
+        "forecast_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "state": { "type": "string", "maxLength": 80 },
+        "horizon_days": { "type": "number" },
+        "target_period": { "type": "string", "maxLength": 40 },
+        "projected_sales_mid": { "type": "number" },
+        "projected_sales_low": { "type": "number" },
+        "projected_sales_high": { "type": "number" },
+        "projected_units_mid": { "type": "number" },
+        "stockout_risk_level": { "type": "string", "enum": ["LOW", "MODERATE", "HIGH", "INSUFFICIENT_HISTORY"] },
+        "methodology": { "type": "string", "maxLength": 240 },
+        "assumptions": { "type": "array" },
+        "confidence_score": { "type": "number" },
+        "based_on_months": { "type": "number" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["forecast_id", "manufacturer_id", "brand", "category", "state", "horizon_days", "target_period", "stockout_risk_level", "methodology", "confidence_score", "based_on_months", "updated_at"]
+    },
+    "AnalyticsMetricCatalog": {
+      "title": "AnalyticsMetricCatalog",
+      "description": "Structured metadata definition for the 1,000+ retail intelligence metric catalog.",
+      "type": "object",
+      "properties": {
+        "metric_id": { "type": "string", "maxLength": 64 },
+        "code_number": { "type": "number" },
+        "name": { "type": "string", "maxLength": 200 },
+        "domain": { "type": "string", "maxLength": 40 },
+        "domain_label": { "type": "string", "maxLength": 120 },
+        "definition": { "type": "string", "maxLength": 500 },
+        "formula": { "type": "string", "maxLength": 300 },
+        "unit": { "type": "string", "maxLength": 24 },
+        "required_fields": { "type": "array" },
+        "aggregation_level": { "type": "string", "maxLength": 40 },
+        "time_period": { "type": "string", "maxLength": 40 },
+        "required_permission": { "type": "string", "maxLength": 40 },
+        "is_estimated": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["metric_id", "code_number", "name", "domain", "definition", "formula", "aggregation_level", "time_period", "required_permission", "updated_at"]
+    },
+    "ManufacturerReport": {
+      "title": "ManufacturerReport",
+      "description": "Generated 11-section manufacturer market intelligence report stored in the tenant-isolated report library.",
+      "type": "object",
+      "properties": {
+        "report_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_name": { "type": "string", "maxLength": 200 },
+        "title": { "type": "string", "maxLength": 240 },
+        "query_prompt": { "type": "string", "maxLength": 600 },
+        "filters_applied": { "type": "object" },
+        "date_period_label": { "type": "string", "maxLength": 120 },
+        "authorized_brands_scope": { "type": "array" },
+        "status": { "type": "string", "enum": ["READY", "FAILED"] },
+        "report_payload": { "type": "object" },
+        "created_by": { "type": "string", "maxLength": 128 },
+        "created_by_email": { "type": "string", "maxLength": 200 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["report_id", "manufacturer_id", "manufacturer_name", "title", "query_prompt", "date_period_label", "status", "report_payload", "created_by", "created_at", "updated_at"]
+    },
+    "ManufacturerChatHistory": {
+      "title": "ManufacturerChatHistory",
+      "description": "Tenant-isolated AI Manufacturer Analyst conversation log with verified metric references.",
+      "type": "object",
+      "properties": {
+        "chat_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "session_id": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "prompt": { "type": "string", "maxLength": 1000 },
+        "response_text": { "type": "string", "maxLength": 6000 },
+        "blocked_privacy_violation": { "type": "boolean" },
+        "chart_spec": { "type": "object" },
+        "table_spec": { "type": "object" },
+        "recommendations": { "type": "array" },
+        "linked_report_id": { "type": "string", "maxLength": 128 },
+        "ai_model_used": { "type": "string", "maxLength": 80 },
+        "confidence_level": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "data_coverage_note": { "type": "string", "maxLength": 500 },
+        "created_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chat_id", "manufacturer_id", "session_id", "role", "response_text", "created_by", "created_at"]
+    },
+    "ManufacturerReportJob": {
+      "title": "ManufacturerReportJob",
+      "description": "Asynchronous or audited report generation job record scoped to manufacturer_id.",
+      "type": "object",
+      "properties": {
+        "job_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "report_id": { "type": "string", "maxLength": 128 },
+        "query_prompt": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["QUEUED", "RUNNING", "COMPLETED", "FAILED"] },
+        "error_message": { "type": "string", "maxLength": 500 },
+        "created_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["job_id", "manufacturer_id", "query_prompt", "status", "created_by", "created_at", "updated_at"]
+    },
+    "AnalyticsDataQuality": {
+      "title": "AnalyticsDataQuality",
+      "description": "Per-manufacturer data warehouse coverage, confidence, and k-anonymity suppression audit summary.",
+      "type": "object",
+      "properties": {
+        "quality_id": { "type": "string", "maxLength": 128 },
+        "manufacturer_id": { "type": "string", "maxLength": 128 },
+        "total_verified_invoices_in_scope": { "type": "number" },
+        "total_classified_line_items": { "type": "number" },
+        "unclassified_line_items_pending_review": { "type": "number" },
+        "pincode_mapped_coverage_pct": { "type": "number" },
+        "gstin_verified_outlet_pct": { "type": "number" },
+        "avg_extraction_confidence": { "type": "number" },
+        "privacy_min_retailers_threshold": { "type": "number" },
+        "suppressed_cells_count": { "type": "number" },
+        "earliest_invoice_date": { "type": "string", "maxLength": 40 },
+        "latest_invoice_date": { "type": "string", "maxLength": 40 },
+        "data_freshness_status": { "type": "string", "enum": ["LIVE_WAREHOUSE", "SPARSE_SAMPLE", "NO_AUTHORIZED_DATA"] },
+        "last_warehouse_sync_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["quality_id", "manufacturer_id", "total_verified_invoices_in_scope", "total_classified_line_items", "privacy_min_retailers_threshold", "data_freshness_status", "updated_at"]
+    },
+    "DistributorSubscription": {
+      "title": "DistributorSubscription",
+      "description": "Per-distributor onboarding free trial (3 months) and annual ₹1,999 subscription lifecycle state.",
+      "type": "object",
+      "properties": {
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "plan_id": { "type": "string", "enum": ["ONBOARDING_FREE_3M", "ANNUAL_1999"] },
+        "plan_name": { "type": "string", "maxLength": 120 },
+        "trial_start_at": { "type": "string", "maxLength": 64 },
+        "trial_end_at": { "type": "string", "maxLength": 64 },
+        "subscription_start_at": { "type": ["string", "null"], "maxLength": 64 },
+        "subscription_end_at": { "type": ["string", "null"], "maxLength": 64 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "status": { "type": "string", "enum": ["FREE_TRIAL_ACTIVE", "ACTIVE", "EXPIRING_SOON", "EXPIRED", "PAYMENT_PENDING", "PAYMENT_VERIFICATION_PENDING", "SUSPENDED"] },
+        "grace_period_days": { "type": "number" },
+        "last_reminder_milestone": { "type": ["number", "null"] },
+        "adjustment_reason": { "type": "string", "maxLength": 400 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["distributor_id", "plan_id", "plan_name", "trial_start_at", "trial_end_at", "amount", "currency", "status", "created_at", "updated_at"]
+    },
+    "SubscriptionPayment": {
+      "title": "SubscriptionPayment",
+      "description": "Distributor UPI subscription payment submissions with UTR reference, proof screenshot, and Admin verification.",
+      "type": "object",
+      "properties": {
+        "payment_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "distributor_name": { "type": "string", "maxLength": 200 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "payment_mode": { "type": "string", "enum": ["UPI"] },
+        "upi_id_used": { "type": "string", "maxLength": 128 },
+        "upi_reference": { "type": "string", "maxLength": 64 },
+        "payment_proof_path": { "type": "string", "maxLength": 500 },
+        "payment_proof_name": { "type": "string", "maxLength": 260 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["PENDING_VERIFICATION", "VERIFIED", "REJECTED"] },
+        "receipt_number": { "type": "string", "maxLength": 64 },
+        "submitted_by": { "type": "string", "maxLength": 128 },
+        "submitted_at": { "type": "string", "format": "date-time" },
+        "verified_at": { "type": "string", "format": "date-time" },
+        "verified_by": { "type": "string", "maxLength": 128 },
+        "rejection_reason": { "type": "string", "maxLength": 400 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["payment_id", "distributor_id", "amount", "currency", "payment_mode", "upi_reference", "status", "submitted_by", "submitted_at", "updated_at"]
+    },
+    "FieldAgent": {
+      "title": "FieldAgent",
+      "description": "Field sales/collection agent linked strictly to one distributor with assigned areas.",
+      "type": "object",
+      "properties": {
+        "agent_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "distributor_name": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 160 },
+        "mobile": { "type": "string", "maxLength": 20 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "auth_uid": { "type": "string", "maxLength": 128 },
+        "assigned_areas": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "suspended", "disabled"] },
+        "created_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["agent_id", "distributor_id", "name", "mobile", "email", "assigned_areas", "status", "created_by", "created_at", "updated_at"]
+    },
+    "FieldCollection": {
+      "title": "FieldCollection",
+      "description": "Field agent cash/digital collection submission requiring distributor/admin reconciliation before updating official ledger.",
+      "type": "object",
+      "properties": {
+        "collection_id": { "type": "string", "maxLength": 128 },
+        "distributor_id": { "type": "string", "maxLength": 128 },
+        "distributor_name": { "type": "string", "maxLength": 200 },
+        "agent_id": { "type": "string", "maxLength": 128 },
+        "agent_name": { "type": "string", "maxLength": 160 },
+        "retailer_id": { "type": "string", "maxLength": 128 },
+        "retailer_name": { "type": "string", "maxLength": 200 },
+        "amount": { "type": "number" },
+        "payment_mode": { "type": "string", "enum": ["CASH", "UPI", "BANK_TRANSFER", "CHEQUE", "OTHER"] },
+        "transaction_reference": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "proof_path": { "type": "string", "maxLength": 500 },
+        "proof_name": { "type": "string", "maxLength": 260 },
+        "collection_date": { "type": "string", "maxLength": 32 },
+        "submitted_by": { "type": "string", "maxLength": 128 },
+        "submitted_at": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["PENDING_RECONCILIATION", "VERIFIED", "REJECTED", "CORRECTION_REQUESTED"] },
+        "allocation_mode": { "type": "string", "enum": ["SINGLE_INVOICE", "MULTI_INVOICE", "GENERAL_UNALLOCATED"] },
+        "proposed_invoice_ids": { "type": "array" },
+        "proposed_allocations": { "type": "array" },
+        "is_advance_payment": { "type": "boolean" },
+        "ledger_payment_id": { "type": "string", "maxLength": 128 },
+        "verified_by": { "type": "string", "maxLength": 128 },
+        "verified_at": { "type": "string", "format": "date-time" },
+        "rejection_reason": { "type": "string", "maxLength": 400 },
+        "correction_note": { "type": "string", "maxLength": 400 },
+        "resubmitted_from_collection_id": { "type": "string", "maxLength": 128 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["collection_id", "distributor_id", "agent_id", "retailer_id", "amount", "payment_mode", "collection_date", "submitted_by", "submitted_at", "status", "updated_at"]
+    },
+    "FieldAgentRetailerAssignment": {
+      "title": "FieldAgentRetailerAssignment",
+      "description": "Strict distributor-scoped mapping assigning one retailer to one active primary field agent (preserving history on reassignment/deactivation).",
+      "type": "object",
+      "properties": {
+        "assignmentId": { "type": "string", "maxLength": 128 },
+        "distributorId": { "type": "string", "maxLength": 128 },
+        "fieldAgentId": { "type": "string", "maxLength": 128 },
+        "retailerId": { "type": "string", "maxLength": 128 },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "assignmentSource": { "type": "string", "enum": ["AUTO_TERRITORY", "MANUAL"] },
+        "territoryId": { "type": ["string", "null"], "maxLength": 128 },
+        "territoryLabel": { "type": ["string", "null"], "maxLength": 200 },
+        "assignedAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["ACTIVE", "REASSIGNED", "INACTIVE"] },
+        "previousFieldAgentId": { "type": ["string", "null"], "maxLength": 128 },
+        "lastVisitAt": { "type": ["string", "null"], "maxLength": 64 },
+        "lastVisitStatus": { "type": ["string", "null"], "enum": ["VISITED", "COLLECTION_DONE", "PROMISE_TO_PAY", "SHOP_CLOSED", "FOLLOW_UP_NEEDED", null] },
+        "lastVisitRemarks": { "type": ["string", "null"], "maxLength": 400 },
+        "unassignedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assignmentId", "distributorId", "fieldAgentId", "retailerId", "assignedBy", "assignedAt", "status", "updatedAt"]
+    },
+    "DistributorAgentTerritory": {
+      "title": "DistributorAgentTerritory",
+      "description": "Area-wise and PIN-code territory definition binding a distributor field agent to districts, cities, localities, and PIN codes.",
+      "type": "object",
+      "properties": {
+        "territoryId": { "type": "string", "maxLength": 128 },
+        "distributorId": { "type": "string", "maxLength": 128 },
+        "fieldAgentId": { "type": "string", "maxLength": 128 },
+        "district": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 120 },
+        "area": { "type": "string", "maxLength": 160 },
+        "pinCodes": { "type": "array" },
+        "territoryName": { "type": "string", "maxLength": 160 },
+        "allowSharedCoverage": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["territoryId", "distributorId", "fieldAgentId", "district", "pinCodes", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "InvoiceCollectionAssignment": {
+      "title": "InvoiceCollectionAssignment",
+      "description": "Invoice-wise collection task assignment binding an eligible open invoice to a field agent with full reassignment history.",
+      "type": "object",
+      "properties": {
+        "assignmentId": { "type": "string", "maxLength": 128 },
+        "distributorId": { "type": "string", "maxLength": 128 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "retailerId": { "type": "string", "maxLength": 128 },
+        "fieldAgentId": { "type": "string", "maxLength": 128 },
+        "territoryId": { "type": ["string", "null"], "maxLength": 128 },
+        "assignmentSource": { "type": "string", "enum": ["AUTO_PIPELINE", "AUTO_TERRITORY", "MANUAL"] },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "assignedAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["ASSIGNED", "IN_PROGRESS", "PARTIALLY_COLLECTED", "COLLECTED", "REASSIGNED", "CLOSED"] },
+        "outstandingAtAssignment": { "type": "number" },
+        "previousFieldAgentId": { "type": ["string", "null"], "maxLength": 128 },
+        "reassignedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assignmentId", "distributorId", "invoiceId", "retailerId", "fieldAgentId", "assignedBy", "assignedAt", "status", "outstandingAtAssignment", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user role and portal assignment records."
+    },
+    "/email_role_bindings/{bindingId}": {
+      "schema": { "$ref": "#/entities/EmailRoleBinding" },
+      "description": "Admin-managed email-to-role bindings for distributor, retailer, and manufacturer login onboarding."
+    },
+    "/distributors/{distributorId}": {
+      "schema": { "$ref": "#/entities/Distributor" },
+      "description": "Distributor accounts and GSTIN master directory."
+    },
+    "/retailers/{retailerId}": {
+      "schema": { "$ref": "#/entities/Retailer" },
+      "description": "Retailer shop profiles, GSTIN, WhatsApp mobile numbers, provisional auto-created records, and distributor assignments."
+    },
+    "/distributor_retailer_mapping/{mappingId}": {
+      "schema": { "$ref": "#/entities/DistributorRetailerMapping" },
+      "description": "Many-to-many distributor-to-retailer relationship mappings with provenance and invoice rollups."
+    },
+    "/manufacturers/{manufacturerId}": {
+      "schema": { "$ref": "#/entities/Manufacturer" },
+      "description": "Manufacturer master catalog and authorized brand/report scopes."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Permanent invoice records retained independently of distributor visibility."
+    },
+    "/invoice_items/{itemId}": {
+      "schema": { "$ref": "#/entities/InvoiceItem" },
+      "description": "Extracted product line items per invoice."
+    },
+    "/invoice_events/{eventId}": {
+      "schema": { "$ref": "#/entities/InvoiceEvent" },
+      "description": "Immutable invoice processing and activity timeline."
+    },
+    "/whatsapp_logs/{logId}": {
+      "schema": { "$ref": "#/entities/WhatsAppLog" },
+      "description": "Zoho CPaaS WhatsApp dispatch and retry history."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Retailer payment submissions and verified settlement confirmations."
+    },
+    "/credit_adjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/CreditAdjustment" },
+      "description": "Admin-approved credit notes, adjustments, and verified opening balances."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only security, visibility-hide, and administrative audit trail."
+    },
+    "/system_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSetting" },
+      "description": "Non-secret platform settings, templates, privacy thresholds, and payment instructions."
+    },
+    "/invoice_processing_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/InvoiceProcessingJob" },
+      "description": "Persistent idempotent invoice processing queue and retry cooldown tracker."
+    },
+    "/invoice_extraction_logs/{logId}": {
+      "schema": { "$ref": "#/entities/InvoiceExtractionLog" },
+      "description": "Append-only extraction attempt telemetry and quota error audit logs."
+    },
+    "/manufacturer_users/{mfrUserId}": {
+      "schema": { "$ref": "#/entities/ManufacturerUser" },
+      "description": "Authorized manufacturer user directory."
+    },
+    "/manufacturer_brand_permissions/{permId}": {
+      "schema": { "$ref": "#/entities/ManufacturerBrandPermission" },
+      "description": "Per-manufacturer brand and category authorization bindings."
+    },
+    "/product_master/{productId}": {
+      "schema": { "$ref": "#/entities/ProductMaster" },
+      "description": "Canonical brand, category, subcategory, and SKU/HSN product master."
+    },
+    "/product_aliases/{aliasId}": {
+      "schema": { "$ref": "#/entities/ProductAlias" },
+      "description": "Normalized invoice line-item aliases and uncertain brand human-review queue."
+    },
+    "/product_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/ProductCategory" },
+      "description": "Retail category and subcategory hierarchy."
+    },
+    "/analytics_daily_product/{aggId}": {
+      "schema": { "$ref": "#/entities/AnalyticsDailyProduct" },
+      "description": "Sanitized daily product sales aggregates isolated by manufacturer_id."
+    },
+    "/analytics_monthly_product/{aggId}": {
+      "schema": { "$ref": "#/entities/AnalyticsMonthlyProduct" },
+      "description": "Sanitized monthly product sales aggregates isolated by manufacturer_id."
+    },
+    "/analytics_geographic/{geoId}": {
+      "schema": { "$ref": "#/entities/AnalyticsGeographic" },
+      "description": "Sanitized state and district geographic sales aggregates isolated by manufacturer_id."
+    },
+    "/analytics_distribution/{distAggId}": {
+      "schema": { "$ref": "#/entities/AnalyticsDistribution" },
+      "description": "Sanitized outlet coverage and repeat distribution aggregates isolated by manufacturer_id."
+    },
+    "/analytics_demand/{demandId}": {
+      "schema": { "$ref": "#/entities/AnalyticsDemand" },
+      "description": "Observed and estimated demand velocity aggregates isolated by manufacturer_id."
+    },
+    "/analytics_forecasts/{forecastId}": {
+      "schema": { "$ref": "#/entities/AnalyticsForecast" },
+      "description": "30-day and 90-day confidence-bounded sales forecasts isolated by manufacturer_id."
+    },
+    "/analytics_metric_catalog/{metricId}": {
+      "schema": { "$ref": "#/entities/AnalyticsMetricCatalog" },
+      "description": "1,000+ retail market intelligence metric definitions."
+    },
+    "/manufacturer_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ManufacturerReport" },
+      "description": "Tenant-isolated 11-section manufacturer intelligence reports."
+    },
+    "/manufacturer_chat_history/{chatId}": {
+      "schema": { "$ref": "#/entities/ManufacturerChatHistory" },
+      "description": "Tenant-isolated AI Manufacturer Analyst chat history."
+    },
+    "/manufacturer_report_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/ManufacturerReportJob" },
+      "description": "Tenant-isolated report generation job audit records."
+    },
+    "/analytics_data_quality/{qualityId}": {
+      "schema": { "$ref": "#/entities/AnalyticsDataQuality" },
+      "description": "Tenant-isolated data quality, confidence, and k-anonymity coverage metrics."
+    },
+    "/distributor_subscriptions/{distributorId}": {
+      "schema": { "$ref": "#/entities/DistributorSubscription" },
+      "description": "Per-distributor 3-month free trial and ₹1,999 annual subscription records."
+    },
+    "/subscription_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPayment" },
+      "description": "Distributor UPI payment proof submissions verified by Admin."
+    },
+    "/field_agents/{agentId}": {
+      "schema": { "$ref": "#/entities/FieldAgent" },
+      "description": "Field collection agents bound to a single distributor."
+    },
+    "/field_collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/FieldCollection" },
+      "description": "Cash and digital field collection submissions reconciled into official payments."
+    },
+    "/retailer_identity_keys/{keyId}": {
+      "schema": { "$ref": "#/entities/RetailerIdentityKey" },
+      "description": "Atomic cross-distributor uniqueness index mapping canonical GSTIN/mobile/composite hash to a single Retailer ID."
+    },
+    "/system_counters/{counterId}": {
+      "schema": { "type": "object" },
+      "description": "Monotonic sequence counter for human-readable RPT-XXXXXX retailer codes."
+    },
+    "/field_agent_retailer_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/FieldAgentRetailerAssignment" },
+      "description": "Distributor-scoped active and historical assignments of retailers to field agents."
+    },
+    "/payment_allocations/{allocationId}": {
+      "schema": { "$ref": "#/entities/PaymentAllocation" },
+      "description": "Audited bill-wise mapping linking verified payments to individual distributor invoices."
+    },
+    "/distributor_agent_territories/{territoryId}": {
+      "schema": { "$ref": "#/entities/DistributorAgentTerritory" },
+      "description": "Distributor-scoped area, district, city, and PIN code territories assigned to field agents."
+    },
+    "/invoice_collection_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/InvoiceCollectionAssignment" },
+      "description": "Distributor-scoped invoice-wise collection task assignments and reassignment history."
+    }
+  }
+}

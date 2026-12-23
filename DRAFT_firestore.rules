@@ -1,0 +1,2648 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptStr(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isOptNum(val, maxVal) {
+      return val == null || (val is number && val >= 0 && val <= maxVal);
+    }
+
+    function isOptBool(val) {
+      return val == null || val is bool;
+    }
+
+    function isOptList(val, maxLen) {
+      return val == null || (val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is string));
+    }
+
+    function isOptMap(val) {
+      return val == null || val is map;
+    }
+
+    function isOptTs(val) {
+      return val == null || val is timestamp;
+    }
+
+    // Key-guarded optional field helpers (avoids data.get() overhead & null-in-list CEL pitfalls)
+    function isFieldOptStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isFieldOptNum(data, key, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= 0 && data[key] <= maxVal);
+    }
+
+    function isFieldOptBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
+    }
+
+    function isFieldOptList(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is list && data[key].size() <= maxLen && (data[key].size() == 0 || data[key][0] is string));
+    }
+
+    function isFieldOptMap(data, key) {
+      return !(key in data) || data[key] == null || data[key] is map;
+    }
+
+    function isFieldOptTs(data, key) {
+      return !(key in data) || data[key] == null || data[key] is timestamp;
+    }
+
+    function isFieldOptEnum(data, key, allowed) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key] in allowed);
+    }
+
+    // --- Tiered Identity & RBAC Helpers (Never trust client claims) ---
+    function isBootstrapAdmin() {
+      return isEmailVerified() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'houseofnari797@gmail.com';
+    }
+
+    function hasUserDoc() {
+      return isEmailVerified() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        hasUserDoc() &&
+        currentUserDoc().role == 'admin' &&
+        currentUserDoc().status == 'active'
+      );
+    }
+
+    function isActiveDistributor() {
+      return hasUserDoc() &&
+        currentUserDoc().role == 'distributor' &&
+        currentUserDoc().status == 'active';
+    }
+
+    function isActiveRetailer() {
+      return hasUserDoc() &&
+        currentUserDoc().role == 'retailer' &&
+        currentUserDoc().status == 'active';
+    }
+
+    function isActiveManufacturer() {
+      return hasUserDoc() &&
+        currentUserDoc().role == 'manufacturer' &&
+        currentUserDoc().status == 'active';
+    }
+
+    function isActiveFieldAgent() {
+      return hasUserDoc() &&
+        currentUserDoc().role == 'field_agent' &&
+        currentUserDoc().status == 'active';
+    }
+
+    function userEntityId() {
+      return currentUserDoc().entity_id;
+    }
+
+    function fieldAgentDistributorId() {
+      return get(/databases/$(database)/documents/field_agents/$(userEntityId())).data.distributor_id;
+    }
+
+    function isRetailerAssignedToAgent(retailerId) {
+      let aPath = /databases/$(database)/documents/field_agent_retailer_assignments/$(fieldAgentDistributorId() + '__' + retailerId);
+      return exists(aPath) &&
+        get(aPath).data.status == 'ACTIVE' &&
+        get(aPath).data.fieldAgentId == userEntityId();
+    }
+
+    // Single-lookup authorization for updating field_agent_retailer_assignments (keeps CEL budget compact)
+    function canUpdateAssignment(next, prev) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'houseofnari797@gmail.com') || (
+        exists(uPath) &&
+        canUpdateAssignmentWithUser(get(uPath).data, next, prev)
+      );
+    }
+
+    function canUpdateAssignmentWithUser(u, next, prev) {
+      return u.status == 'active' && (
+        u.role == 'admin' || (
+          u.role == 'distributor' &&
+          prev.distributorId == u.entity_id &&
+          exists(/databases/$(database)/documents/field_agents/$(next.fieldAgentId)) &&
+          get(/databases/$(database)/documents/field_agents/$(next.fieldAgentId)).data.distributor_id == u.entity_id
+        ) || (
+          u.role == 'field_agent' &&
+          prev.fieldAgentId == u.entity_id &&
+          prev.status == 'ACTIVE' &&
+          next.fieldAgentId == prev.fieldAgentId &&
+          next.status == 'ACTIVE' &&
+          next.diff(prev).affectedKeys().hasOnly(['lastVisitAt', 'lastVisitStatus', 'lastVisitRemarks', 'updatedAt'])
+        )
+      );
+    }
+
+    function canUpdatePayment(next, prev) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let isAllocOnly = prev.status == 'VERIFIED' &&
+        next.status == 'VERIFIED' &&
+        next.amount == prev.amount &&
+        next.method == prev.method &&
+        next.reference_number == prev.reference_number &&
+        next.diff(prev).affectedKeys().hasOnly([
+          'allocation_status', 'allocated_amount', 'unallocated_amount',
+          'allocation_policy', 'is_advance', 'invoice_allocations_summary',
+          'invoice_id', 'updated_at'
+        ]);
+      return isEmailVerified() && (
+        (
+          ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'houseofnari797@gmail.com') &&
+          ((next.invoice_id == prev.invoice_id && prev.status != 'VERIFIED') || isAllocOnly)
+        ) || (
+          exists(uPath) &&
+          canUpdatePaymentWithUser(get(uPath).data, next, prev, isAllocOnly)
+        )
+      );
+    }
+
+    function canUpdatePaymentWithUser(u, next, prev, isAllocOnly) {
+      return u.status == 'active' && (
+        (u.role == 'admin' && ((next.invoice_id == prev.invoice_id && prev.status != 'VERIFIED') || isAllocOnly)) ||
+        (u.role == 'distributor' && prev.distributor_id == u.entity_id && isAllocOnly)
+      );
+    }
+
+    // Single-lookup invoice create authorization (caller already verified isEmailVerified())
+    function canCreateInvoice(distributorId) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'houseofnari797@gmail.com') || (
+        exists(uPath) &&
+        canCreateInvoiceWithUser(get(uPath).data, distributorId)
+      );
+    }
+
+    function canCreateInvoiceWithUser(u, distributorId) {
+      return u.status == 'active' && (
+        u.role == 'admin' || (
+          u.role == 'distributor' &&
+          u.entity_id == distributorId &&
+          exists(/databases/$(database)/documents/distributors/$(distributorId))
+        )
+      );
+    }
+
+    // Single-lookup invoice update authorization across Admin, Distributor (2A/2B/2C), and Retailer (2D) tiers
+    function canUpdateInvoice(next, prev) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'houseofnari797@gmail.com') || (
+        exists(uPath) &&
+        canUpdateInvoiceWithUser(get(uPath).data, next, prev)
+      );
+    }
+
+    function canUpdateInvoiceWithUser(u, next, prev) {
+      return u.status == 'active' && (
+        // Tier 1: Admin override
+        u.role == 'admin' ||
+        // Tier 2A/2B/2C: Active Distributor owning this invoice
+        (
+          u.role == 'distributor' &&
+          prev.distributor_id == u.entity_id && (
+            // Tier 2A: Distributor Hide Action ONLY (cannot delete or alter invoice facts)
+            (
+              prev.distributor_visibility == true &&
+              next.distributor_visibility == false &&
+              next.hidden_by == request.auth.uid &&
+              next.hidden_at == request.time &&
+              next.diff(prev).affectedKeys().hasOnly(['distributor_visibility', 'hidden_by', 'hidden_at', 'updated_at'])
+            ) ||
+            // Tier 2B: Backend Upload Pipeline Status, Auto-Mapping & Balance Commit (before terminal PAID state)
+            (
+              prev.processing_status in ['UPLOADED', 'PROCESSING', 'NEEDS_RETRY', 'EXTRACTION_FAILED', 'FAILED'] &&
+              (
+                next.payment_status == prev.payment_status ||
+                (prev.payment_status == 'PENDING_EXTRACTION' && next.payment_status == 'UNPAID')
+              ) &&
+              next.distributor_visibility == prev.distributor_visibility &&
+              !next.diff(prev).affectedKeys().hasAny([
+                'invoice_id', 'distributor_id', 'distributor_name',
+                'original_file_path', 'original_file_name', 'original_file_mime', 'file_hash',
+                'distributor_visibility', 'hidden_by', 'hidden_at', 'created_at', 'created_by'
+              ])
+            ) ||
+            // Tier 2C: Backend automatic WhatsApp dispatch & webhook status recording after COMPLETED/VERIFIED
+            (
+              prev.processing_status in ['COMPLETED', 'VERIFIED'] &&
+              prev.whatsapp_status in ['NOT_SENT', 'FAILED', 'QUEUED', 'DOCUMENT_PREPARED', 'DOCUMENT_MISSING', 'DELIVERY_BLOCKED', 'RETRY_PENDING', 'SENT', 'DELIVERED'] &&
+              next.whatsapp_status in ['QUEUED', 'DOCUMENT_PREPARED', 'SENT', 'DELIVERED', 'READ', 'FAILED', 'RETRY_PENDING', 'PROCESS_FAILED', 'DOCUMENT_MISSING', 'DELIVERY_BLOCKED', 'BLOCKED_UNVERIFIED_RECIPIENT'] &&
+              next.diff(prev).affectedKeys().hasOnly([
+                'whatsapp_status', 'whatsapp_document_status', 'document_storage_status',
+                'pipeline_stage', 'whatsapp_message_preview',
+                'whatsapp_api_response', 'retry_count', 'next_retry_at', 'last_error', 'updated_at'
+              ])
+            ) ||
+            // Tier 2E: Distributor verified payment & bill-wise AR balance sync ONLY
+            (
+              next.payment_status in ['UNPAID', 'PARTIAL', 'PAID'] &&
+              next.diff(prev).affectedKeys().hasOnly([
+                'payment_status', 'verified_payments_applied', 'approved_adjustments_applied',
+                'total_pending_amount', 'balance_status', 'reconciliation_required', 'updated_at'
+              ])
+            )
+          )
+        ) ||
+        // Tier 2D: Retailer Payment Submission Pending Notice ONLY (NEVER PAID!)
+        (
+          u.role == 'retailer' &&
+          prev.retailer_id == u.entity_id &&
+          prev.payment_status == 'UNPAID' &&
+          next.payment_status == 'PENDING_VERIFICATION' &&
+          next.diff(prev).affectedKeys().hasOnly(['payment_status', 'updated_at'])
+        )
+      );
+    }
+
+    function isOwner(uid) {
+      return isEmailVerified() && request.auth.uid == uid;
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'display_name', 'role', 'status', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['uid', 'email', 'display_name', 'role', 'entity_id', 'status', 'phone', 'created_at', 'updated_at']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        isValidString(data.email, 3, 200) &&
+        isValidString(data.display_name, 1, 160) &&
+        data.role in ['admin', 'distributor', 'retailer', 'manufacturer', 'field_agent'] &&
+        data.status in ['active', 'suspended', 'disabled'] &&
+        isOptionalString(data, 'entity_id', 128) &&
+        isOptionalString(data, 'phone', 32) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidEmailBinding(data, bindingId) {
+      return data.keys().hasAll(['binding_id', 'email', 'role', 'entity_id', 'status', 'created_by', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['binding_id', 'email', 'role', 'entity_id', 'display_name', 'status', 'created_by', 'created_at', 'updated_at']) &&
+        data.binding_id == bindingId &&
+        isValidId(data.binding_id) &&
+        isValidString(data.email, 3, 200) &&
+        data.email == data.email.lower() &&
+        data.role in ['admin', 'distributor', 'retailer', 'manufacturer', 'field_agent'] &&
+        isValidString(data.entity_id, 0, 128) &&
+        isOptionalString(data, 'display_name', 160) &&
+        data.status in ['active', 'suspended', 'disabled'] &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidDistributor(data, distributorId) {
+      return data.keys().hasAll(['distributor_id', 'name', 'gstin', 'owner_email', 'status', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['distributor_id', 'name', 'gstin', 'owner_email', 'phone', 'address', 'status', 'created_at', 'updated_at']) &&
+        data.distributor_id == distributorId &&
+        isValidId(data.distributor_id) &&
+        isValidString(data.name, 2, 200) &&
+        isValidString(data.gstin, 0, 15) &&
+        isValidString(data.owner_email, 3, 200) &&
+        isOptionalString(data, 'phone', 32) &&
+        isOptionalString(data, 'address', 400) &&
+        data.status in ['active', 'disabled'] &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidRetailer(data, retailerId) {
+      return data.keys().hasAll(['retailer_id', 'shop_name', 'mobile', 'owner_email', 'status', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly([
+          'retailer_id', 'shop_name', 'gstin', 'owner_email', 'mobile', 'mobile_verified',
+          'address', 'city', 'district', 'state', 'pincode', 'source_invoice_id',
+          'is_provisional', 'registration_source', 'registration_status',
+          'assigned_distributor_id', 'merged_into_retailer_id', 'identity_notes',
+          'opening_balance', 'opening_balance_verified',
+          'status', 'created_at', 'updated_at'
+        ]) &&
+        data.retailer_id == retailerId &&
+        isValidId(data.retailer_id) &&
+        isValidString(data.shop_name, 2, 200) &&
+        isOptionalString(data, 'gstin', 15) &&
+        (
+          (isValidString(data.owner_email, 3, 200) && isValidString(data.mobile, 8, 20)) ||
+          (('is_provisional' in data) && data.is_provisional == true && isValidString(data.owner_email, 0, 200) && isValidString(data.mobile, 0, 20)) ||
+          (('registration_source' in data) && data.registration_source == 'AUTO_INVOICE_REGISTRATION' && isValidString(data.owner_email, 0, 200) && isValidString(data.mobile, 0, 20))
+        ) &&
+        (!('city' in data) || isOptStr(data.city, 100)) &&
+        (!('district' in data) || isOptStr(data.district, 100)) &&
+        (!('state' in data) || isOptStr(data.state, 80)) &&
+        (!('pincode' in data) || isOptStr(data.pincode, 10)) &&
+        data.status in ['active', 'disabled'] &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidDistributorRetailerMapping(data, mappingId) {
+      return data.keys().hasAll([
+          'mapping_id', 'distributor_id', 'retailer_id', 'mapping_source',
+          'mapping_confidence', 'first_invoice_date', 'last_invoice_date',
+          'total_invoice_count', 'total_invoice_value', 'relationship_status',
+          'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'mapping_id', 'distributor_id', 'distributor_name', 'retailer_id',
+          'retailer_name', 'retailer_gstin', 'source_invoice_id', 'mapping_source',
+          'mapping_confidence', 'first_invoice_date', 'last_invoice_date',
+          'total_invoice_count', 'total_invoice_value', 'relationship_status',
+          'mapping_status', 'created_at', 'updated_at'
+        ]) &&
+        data.mapping_id == mappingId &&
+        isValidId(data.mapping_id) &&
+        isValidId(data.distributor_id) &&
+        isValidId(data.retailer_id) &&
+        data.mapping_source in ['GSTIN', 'MOBILE', 'SHOP_NAME_ADDRESS_PINCODE', 'EXISTING_ACCOUNT', 'PROVISIONAL_AUTO_CREATED', 'MANUAL', 'NONE'] &&
+        data.mapping_confidence is number && data.mapping_confidence >= 0 && data.mapping_confidence <= 1 &&
+        data.total_invoice_count is number && data.total_invoice_count >= 0 &&
+        data.total_invoice_value is number && data.total_invoice_value >= 0 &&
+        data.relationship_status in ['ACTIVE', 'PROVISIONAL', 'INACTIVE'] &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidRetailerIdentityKey(data, keyId) {
+      return data.keys().hasAll(['key_id', 'key_type', 'retailer_id', 'shop_name', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['key_id', 'key_type', 'retailer_id', 'shop_name', 'gstin', 'is_provisional', 'created_at', 'updated_at']) &&
+        data.key_id == keyId &&
+        isValidId(data.key_id) &&
+        data.key_type in ['GSTIN', 'MOBILE', 'COMPOSITE'] &&
+        isValidId(data.retailer_id) &&
+        isValidString(data.shop_name, 1, 200) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidManufacturer(data, manufacturerId) {
+      return data.keys().hasAll(['manufacturer_id', 'name', 'status', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly([
+          'manufacturer_id', 'name', 'gstin', 'category',
+          'authorized_brands', 'product_categories', 'authorized_user_emails',
+          'report_permissions', 'privacy_min_retailers',
+          'status', 'created_at', 'updated_at'
+        ]) &&
+        data.manufacturer_id == manufacturerId &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.name, 2, 200) &&
+        isOptionalString(data, 'gstin', 15) &&
+        isOptionalString(data, 'category', 200) &&
+        isFieldOptList(data, 'authorized_brands', 40) &&
+        isFieldOptList(data, 'product_categories', 40) &&
+        isFieldOptList(data, 'authorized_user_emails', 25) &&
+        isFieldOptList(data, 'report_permissions', 20) &&
+        (!('privacy_min_retailers' in data) || (data.privacy_min_retailers is number && data.privacy_min_retailers >= 3 && data.privacy_min_retailers <= 1000)) &&
+        data.status in ['active', 'suspended', 'disabled'] &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidInvoice(data, invoiceId) {
+      return data.keys().hasAll([
+          'invoice_id', 'distributor_id', 'invoice_number', 'invoice_date',
+          'invoice_amount', 'original_file_path', 'file_hash', 'processing_status',
+          'whatsapp_status', 'payment_status', 'distributor_visibility',
+          'created_at', 'updated_at', 'created_by'
+        ]) &&
+        data.keys().hasOnly([
+          'invoice_id', 'distributor_id', 'distributor_name', 'seller_gstin',
+          'retailer_id', 'retailer_name', 'buyer_gstin',
+          'retailer_match_method', 'retailer_match_confidence', 'mapping_id', 'mapping_status', 'mapping_outcome',
+          'manufacturer_id', 'manufacturer_name', 'invoice_number', 'invoice_date',
+          'due_date', 'payment_terms', 'invoice_amount',
+          'previous_outstanding', 'verified_payments_applied', 'approved_adjustments_applied',
+          'total_pending_amount', 'balance_status', 'reconciliation_required', 'is_duplicate',
+          'pipeline_stage', 'extraction_provider', 'extraction_model', 'extraction_confidence',
+          'extraction_status', 'validation_status', 'document_type', 'processing_version', 'idempotency_key',
+          'whatsapp_message_preview', 'whatsapp_api_response',
+          'extracted_data', 'original_file_path', 'storage_path', 'storage_bucket', 'original_file_name',
+          'original_file_mime', 'content_type', 'file_size', 'upload_id',
+          'document_storage_status', 'upload_status', 'whatsapp_document_status', 'uploaded_at',
+          'file_hash', 'processing_status', 'whatsapp_status',
+          'payment_status', 'distributor_visibility', 'duplicate_flags',
+          'validation_errors', 'fraud_alerts',
+          'retry_count', 'next_retry_at', 'last_error',
+          'hidden_by', 'hidden_at',
+          'created_at', 'updated_at', 'created_by'
+        ]) &&
+        data.invoice_id == invoiceId &&
+        isValidId(data.distributor_id) &&
+        isValidId(data.created_by) &&
+        data.invoice_number is string && data.invoice_number.size() >= 1 && data.invoice_number.size() <= 80 &&
+        data.invoice_date is string && data.invoice_date.size() >= 1 && data.invoice_date.size() <= 40 &&
+        data.original_file_path is string && data.original_file_path.size() >= 1 && data.original_file_path.size() <= 500 &&
+        data.file_hash is string && data.file_hash.size() >= 16 && data.file_hash.size() <= 128 &&
+        (data.invoice_amount == null || (data.invoice_amount is number && data.invoice_amount >= 0 && data.invoice_amount <= 1000000000)) &&
+        (!('total_pending_amount' in data) || data.total_pending_amount == null || (data.total_pending_amount is number && data.total_pending_amount >= 0 && data.total_pending_amount <= 1000000000)) &&
+        (!('file_size' in data) || data.file_size == null || (data.file_size is number && data.file_size >= 0 && data.file_size <= 100000000)) &&
+        (!('duplicate_flags' in data) || (data.duplicate_flags is list && data.duplicate_flags.size() <= 20 && (data.duplicate_flags.size() == 0 || data.duplicate_flags[0] is string))) &&
+        (!('validation_errors' in data) || (data.validation_errors is list && data.validation_errors.size() <= 30 && (data.validation_errors.size() == 0 || data.validation_errors[0] is string))) &&
+        (!('fraud_alerts' in data) || (data.fraud_alerts is list && data.fraud_alerts.size() <= 20 && (data.fraud_alerts.size() == 0 || data.fraud_alerts[0] is string))) &&
+        (!('mapping_status' in data) || data.mapping_status == null || data.mapping_status in ['', 'PENDING', 'MAPPED', 'AUTO_REGISTERED_AND_MAPPED', 'SELLER_DISTRIBUTOR_MISMATCH', 'UNMATCHED_EXCEPTION']) &&
+        (!('document_storage_status' in data) || data.document_storage_status == null || data.document_storage_status in ['', 'PENDING', 'VERIFIED', 'MISSING', 'CORRUPTED']) &&
+        (!('upload_status' in data) || data.upload_status == null || data.upload_status in ['', 'UPLOADING', 'UPLOADED', 'COMPLETED', 'FAILED']) &&
+        (!('whatsapp_document_status' in data) || data.whatsapp_document_status == null || data.whatsapp_document_status in ['', 'NOT_SENT', 'PENDING', 'DOCUMENT_PREPARED', 'ATTACHED_QUEUED', 'ATTACHED_SENT', 'DELIVERED', 'BLOCKED', 'DOCUMENT_MISSING', 'DELIVERY_BLOCKED', 'FAILED', 'SKIPPED_TEST_DOCUMENT']) &&
+        // Allowed pipeline_stage values include UPLOADED, PROCESSING, TEST_DOCUMENT_BLOCKED, WHATSAPP_SENT, DELIVERED, FAILED
+        (!('pipeline_stage' in data) || data.pipeline_stage == null || (data.pipeline_stage is string && data.pipeline_stage.size() <= 48)) &&
+        data.processing_status in ['UPLOADED', 'PROCESSING', 'COMPLETED', 'VERIFIED', 'NEEDS_RETRY', 'EXTRACTION_FAILED', 'NEEDS_REVIEW', 'FAILED'] &&
+        data.whatsapp_status in ['NOT_SENT', 'QUEUED', 'DOCUMENT_PREPARED', 'SENT', 'DELIVERED', 'READ', 'FAILED', 'RETRY_PENDING', 'PROCESS_FAILED', 'DOCUMENT_MISSING', 'DELIVERY_BLOCKED', 'BLOCKED_UNVERIFIED_RECIPIENT', 'SKIPPED_TEST_DOCUMENT'] &&
+        data.payment_status in ['PENDING_EXTRACTION', 'UNPAID', 'PENDING_VERIFICATION', 'PARTIAL', 'PAID'] &&
+        data.distributor_visibility is bool &&
+        (!('uploaded_at' in data) || data.uploaded_at == null || data.uploaded_at is timestamp) &&
+        (!('hidden_at' in data) || data.hidden_at == null || data.hidden_at is timestamp) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidInvoiceUpdate(data, invoiceId) {
+      return data.keys().hasOnly([
+          'invoice_id', 'distributor_id', 'distributor_name', 'seller_gstin',
+          'retailer_id', 'retailer_name', 'buyer_gstin',
+          'retailer_match_method', 'retailer_match_confidence', 'mapping_id', 'mapping_status', 'mapping_outcome',
+          'manufacturer_id', 'manufacturer_name', 'invoice_number', 'invoice_date',
+          'due_date', 'payment_terms', 'invoice_amount',
+          'previous_outstanding', 'verified_payments_applied', 'approved_adjustments_applied',
+          'total_pending_amount', 'balance_status', 'reconciliation_required', 'is_duplicate',
+          'pipeline_stage', 'extraction_provider', 'extraction_model', 'extraction_confidence',
+          'extraction_status', 'validation_status', 'document_type', 'processing_version', 'idempotency_key',
+          'whatsapp_message_preview', 'whatsapp_api_response',
+          'extracted_data', 'original_file_path', 'storage_path', 'storage_bucket', 'original_file_name',
+          'original_file_mime', 'content_type', 'file_size', 'upload_id',
+          'document_storage_status', 'upload_status', 'whatsapp_document_status', 'uploaded_at',
+          'file_hash', 'processing_status', 'whatsapp_status',
+          'payment_status', 'distributor_visibility', 'duplicate_flags',
+          'validation_errors', 'fraud_alerts',
+          'retry_count', 'next_retry_at', 'last_error',
+          'hidden_by', 'hidden_at',
+          'created_at', 'updated_at', 'created_by'
+        ]) &&
+        data.invoice_id == invoiceId &&
+        data.invoice_number is string && data.invoice_number.size() >= 1 && data.invoice_number.size() <= 80 &&
+        data.invoice_date is string && data.invoice_date.size() >= 1 && data.invoice_date.size() <= 40 &&
+        (data.invoice_amount == null || (data.invoice_amount is number && data.invoice_amount >= 0 && data.invoice_amount <= 1000000000)) &&
+        (!('document_storage_status' in data) || data.document_storage_status == null || data.document_storage_status in ['', 'PENDING', 'VERIFIED', 'MISSING', 'CORRUPTED']) &&
+        (!('whatsapp_document_status' in data) || data.whatsapp_document_status == null || data.whatsapp_document_status in ['', 'NOT_SENT', 'PENDING', 'DOCUMENT_PREPARED', 'ATTACHED_QUEUED', 'ATTACHED_SENT', 'DELIVERED', 'BLOCKED', 'DOCUMENT_MISSING', 'DELIVERY_BLOCKED', 'FAILED', 'SKIPPED_TEST_DOCUMENT']) &&
+        data.processing_status in ['UPLOADED', 'PROCESSING', 'COMPLETED', 'VERIFIED', 'NEEDS_RETRY', 'EXTRACTION_FAILED', 'NEEDS_REVIEW', 'FAILED'] &&
+        data.whatsapp_status in ['NOT_SENT', 'QUEUED', 'DOCUMENT_PREPARED', 'SENT', 'DELIVERED', 'READ', 'FAILED', 'RETRY_PENDING', 'PROCESS_FAILED', 'DOCUMENT_MISSING', 'DELIVERY_BLOCKED', 'BLOCKED_UNVERIFIED_RECIPIENT', 'SKIPPED_TEST_DOCUMENT'] &&
+        data.payment_status in ['PENDING_EXTRACTION', 'UNPAID', 'PENDING_VERIFICATION', 'PARTIAL', 'PAID'] &&
+        data.distributor_visibility is bool;
+    }
+
+    function isValidInvoiceItem(data, itemId) {
+      return data.keys().hasAll(['item_id', 'invoice_id', 'distributor_id', 'product_name', 'quantity', 'unit_price', 'created_at']) &&
+        data.keys().hasOnly([
+          'item_id', 'invoice_id', 'distributor_id', 'retailer_id', 'product_name',
+          'sku_or_hsn', 'quantity', 'unit_price', 'discount', 'taxable_value',
+          'cgst', 'sgst', 'igst', 'created_at'
+        ]) &&
+        data.item_id == itemId &&
+        isValidId(data.item_id) &&
+        isValidId(data.invoice_id) &&
+        isValidId(data.distributor_id) &&
+        isOptionalString(data, 'retailer_id', 128) &&
+        isValidString(data.product_name, 1, 240) &&
+        isOptionalString(data, 'sku_or_hsn', 64) &&
+        data.quantity is number && data.quantity >= 0 &&
+        data.unit_price is number && data.unit_price >= 0 &&
+        (!('discount' in data) || data.discount is number) &&
+        (!('taxable_value' in data) || data.taxable_value is number) &&
+        (!('cgst' in data) || data.cgst is number) &&
+        (!('sgst' in data) || data.sgst is number) &&
+        (!('igst' in data) || data.igst is number) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidInvoiceEvent(data, eventId) {
+      return data.keys().hasAll(['event_id', 'invoice_id', 'distributor_id', 'event_type', 'description', 'actor_uid', 'created_at']) &&
+        data.keys().hasOnly(['event_id', 'invoice_id', 'distributor_id', 'retailer_id', 'event_type', 'description', 'actor_uid', 'actor_role', 'created_at']) &&
+        data.event_id == eventId &&
+        isValidId(data.event_id) &&
+        isValidId(data.invoice_id) &&
+        isValidId(data.distributor_id) &&
+        isOptionalString(data, 'retailer_id', 128) &&
+        isValidString(data.event_type, 2, 80) &&
+        isValidString(data.description, 1, 500) &&
+        isValidId(data.actor_uid) &&
+        isOptionalString(data, 'actor_role', 32) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidWhatsAppLog(data, logId) {
+      return data.keys().hasAll(['log_id', 'invoice_id', 'distributor_id', 'recipient_phone', 'client_reference', 'status', 'attempt_count', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly([
+          'log_id', 'invoice_id', 'distributor_id', 'retailer_id',
+          'invoice_number', 'retailer_name', 'invoice_amount', 'recipient_phone',
+          'template_key', 'client_reference', 'zoho_message_id', 'provider_message_id',
+          'zoho_request_id', 'document_name', 'document_storage_path', 'message_type',
+          'secure_invoice_link', 'status', 'error_message', 'failure_reason',
+          'api_response', 'last_event_key', 'sent_at', 'delivered_at', 'read_at',
+          'failed_at', 'next_retry_at', 'attempt_count', 'created_at', 'updated_at'
+        ]) &&
+        data.log_id == logId &&
+        isValidId(data.invoice_id) &&
+        isValidId(data.distributor_id) &&
+        data.recipient_phone is string && data.recipient_phone.size() <= 32 &&
+        data.client_reference is string && data.client_reference.size() >= 1 && data.client_reference.size() <= 128 &&
+        data.status in ['QUEUED', 'DOCUMENT_PREPARED', 'SENT', 'DELIVERED', 'READ', 'FAILED', 'RETRY_PENDING', 'PROCESS_FAILED', 'DOCUMENT_MISSING', 'DELIVERY_BLOCKED', 'BLOCKED_UNVERIFIED_RECIPIENT', 'SKIPPED_TEST_DOCUMENT'] &&
+        data.attempt_count is number && data.attempt_count >= 1 && data.attempt_count <= 50 &&
+        (!('invoice_amount' in data) || data.invoice_amount == null || (data.invoice_amount is number && data.invoice_amount >= 0)) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidPaymentRecord(data, paymentId) {
+      return data.keys().hasAll([
+          'payment_id', 'invoice_id', 'distributor_id', 'retailer_id', 'amount',
+          'method', 'reference_number', 'status', 'submitted_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'payment_id', 'invoice_id', 'distributor_id', 'retailer_id', 'amount',
+          'method', 'reference_number', 'status', 'submitted_by', 'verified_by',
+          'verified_at', 'payment_date', 'collection_id', 'agent_id', 'agent_name',
+          'allocation_status', 'allocated_amount', 'unallocated_amount',
+          'allocation_policy', 'is_advance', 'receipt_number', 'invoice_allocations_summary',
+          'notes', 'created_at', 'updated_at'
+        ]) &&
+        data.payment_id == paymentId &&
+        isValidId(data.distributor_id) &&
+        isValidId(data.retailer_id) &&
+        data.invoice_id is string && data.invoice_id.size() >= 1 && data.invoice_id.size() <= 128 &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+        data.method in ['CASH', 'UPI', 'NEFT', 'RTGS', 'IMPS', 'BANK_TRANSFER', 'CHEQUE', 'GATEWAY', 'OTHER'] &&
+        data.reference_number is string && data.reference_number.size() >= 3 && data.reference_number.size() <= 120 &&
+        data.status in ['SUBMITTED', 'VERIFIED', 'REJECTED'] &&
+        data.submitted_by is string && data.submitted_by.size() >= 1 && data.submitted_by.size() <= 128 &&
+        (!('verified_at' in data) || data.verified_at == null || data.verified_at is timestamp) &&
+        (!('allocation_status' in data) || data.allocation_status == null || data.allocation_status in ['ALLOCATED', 'PARTIALLY_ALLOCATED', 'UNALLOCATED']) &&
+        (!('allocation_policy' in data) || data.allocation_policy == null || data.allocation_policy in ['MANUAL', 'OLDEST_FIRST', 'DIRECT_INVOICE', 'UNALLOCATED', 'ADJUSTMENT_REALLOCATION']) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidPaymentAllocation(data, allocationId) {
+      return data.keys().hasAll([
+          'allocation_id', 'payment_id', 'distributor_id', 'retailer_id',
+          'invoice_id', 'allocated_amount', 'allocation_policy', 'status',
+          'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'allocation_id', 'payment_id', 'collection_id', 'distributor_id',
+          'retailer_id', 'invoice_id', 'invoice_number', 'allocated_amount',
+          'allocation_policy', 'status', 'notes', 'created_by', 'created_at',
+          'reversed_by', 'reversed_at', 'reversal_reason', 'updated_at'
+        ]) &&
+        data.allocation_id == allocationId &&
+        isValidId(data.payment_id) &&
+        isValidId(data.distributor_id) &&
+        isValidId(data.retailer_id) &&
+        isValidId(data.invoice_id) &&
+        data.allocated_amount is number && data.allocated_amount > 0 && data.allocated_amount <= 1000000000 &&
+        data.allocation_policy in ['MANUAL', 'OLDEST_FIRST', 'DIRECT_INVOICE', 'UNALLOCATED', 'ADJUSTMENT_REALLOCATION'] &&
+        data.status in ['ACTIVE', 'REVERSED'] &&
+        data.created_by is string && data.created_by.size() >= 1 && data.created_by.size() <= 128 &&
+        (!('reversed_at' in data) || data.reversed_at == null || data.reversed_at is timestamp) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidCreditAdjustment(data, adjustmentId) {
+      return data.keys().hasAll([
+          'adjustment_id', 'retailer_id', 'type', 'amount', 'reference_number',
+          'reason', 'status', 'approved_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'adjustment_id', 'retailer_id', 'distributor_id', 'invoice_id', 'type',
+          'amount', 'reference_number', 'reason', 'status', 'approved_by',
+          'created_at', 'updated_at'
+        ]) &&
+        data.adjustment_id == adjustmentId &&
+        isValidId(data.adjustment_id) &&
+        isValidId(data.retailer_id) &&
+        isOptionalString(data, 'distributor_id', 128) &&
+        isOptionalString(data, 'invoice_id', 128) &&
+        data.type in ['CREDIT_NOTE', 'ADJUSTMENT', 'OPENING_BALANCE'] &&
+        data.amount is number && data.amount >= 0 && data.amount <= 1000000000 &&
+        isValidString(data.reference_number, 2, 120) &&
+        isValidString(data.reason, 2, 400) &&
+        data.status in ['APPROVED', 'VOIDED'] &&
+        isValidId(data.approved_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['audit_id', 'action', 'entity_type', 'entity_id', 'actor_uid', 'actor_role', 'details', 'created_at']) &&
+        data.keys().hasOnly(['audit_id', 'action', 'entity_type', 'entity_id', 'actor_uid', 'actor_email', 'actor_role', 'details', 'created_at']) &&
+        data.audit_id == logId &&
+        isValidId(data.audit_id) &&
+        isValidString(data.action, 2, 100) &&
+        isValidString(data.entity_type, 2, 64) &&
+        isValidString(data.entity_id, 1, 128) &&
+        isValidId(data.actor_uid) &&
+        isOptionalString(data, 'actor_email', 200) &&
+        data.actor_role in ['admin', 'distributor', 'retailer', 'manufacturer', 'field_agent'] &&
+        isValidString(data.details, 1, 600) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidSystemSetting(data, settingId) {
+      return data.keys().hasAll(['setting_id', 'updated_by', 'updated_at']) &&
+        data.keys().hasOnly([
+          'setting_id', 'zoho_agent_alias', 'whatsapp_from_number',
+          'whatsapp_template_key', 'whatsapp_template_body', 'auto_send_on_verify',
+          'block_duplicate_whatsapp', 'retention_days', 'payment_instructions',
+          'privacy_min_retailers', 'distributor_registration_enabled',
+          'upi_id', 'upi_receiver_name', 'upi_qr_storage_path', 'upi_qr_file_name',
+          'annual_subscription_price', 'free_trial_months', 'subscription_grace_days',
+          'renewal_reminder_enabled', 'subscription_access_policy',
+          'updated_by', 'updated_at'
+        ]) &&
+        data.setting_id == settingId &&
+        isValidId(data.setting_id) &&
+        isOptionalString(data, 'zoho_agent_alias', 128) &&
+        isOptionalString(data, 'whatsapp_from_number', 32) &&
+        isOptionalString(data, 'whatsapp_template_key', 160) &&
+        isOptionalString(data, 'whatsapp_template_body', 1500) &&
+        (!('auto_send_on_verify' in data) || data.auto_send_on_verify is bool) &&
+        (!('block_duplicate_whatsapp' in data) || data.block_duplicate_whatsapp is bool) &&
+        (!('retention_days' in data) || (data.retention_days is number && data.retention_days >= 30 && data.retention_days <= 3650)) &&
+        (!('privacy_min_retailers' in data) || (data.privacy_min_retailers is number && data.privacy_min_retailers >= 3 && data.privacy_min_retailers <= 1000)) &&
+        (!('distributor_registration_enabled' in data) || data.distributor_registration_enabled is bool) &&
+        isFieldOptStr(data, 'upi_id', 128) &&
+        isFieldOptStr(data, 'upi_receiver_name', 160) &&
+        isFieldOptStr(data, 'upi_qr_storage_path', 500) &&
+        isFieldOptStr(data, 'upi_qr_file_name', 200) &&
+        isFieldOptNum(data, 'annual_subscription_price', 1000000) &&
+        isFieldOptNum(data, 'free_trial_months', 24) &&
+        isFieldOptNum(data, 'subscription_grace_days', 90) &&
+        isFieldOptBool(data, 'renewal_reminder_enabled') &&
+        isFieldOptEnum(data, 'subscription_access_policy', ['READ_ONLY_GRACE', 'BLOCK_UPLOADS_ON_EXPIRY', 'FULL_RESTRICT_AFTER_GRACE']) &&
+        isOptionalString(data, 'payment_instructions', 1000) &&
+        isValidId(data.updated_by) &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidDistributorSubscription(data, distId) {
+      return data.keys().hasAll([
+          'distributor_id', 'plan_id', 'plan_name', 'trial_start_at', 'trial_end_at',
+          'amount', 'currency', 'status', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'distributor_id', 'plan_id', 'plan_name', 'trial_start_at', 'trial_end_at',
+          'subscription_start_at', 'subscription_end_at', 'amount', 'currency', 'status',
+          'grace_period_days', 'last_reminder_milestone', 'adjustment_reason',
+          'created_at', 'updated_at'
+        ]) &&
+        data.distributor_id == distId &&
+        data.plan_id in ['ONBOARDING_FREE_3M', 'ANNUAL_1999'] &&
+        data.plan_name is string && data.plan_name.size() <= 120 &&
+        data.trial_start_at is string && data.trial_end_at is string &&
+        data.amount is number && data.amount >= 0 && data.amount <= 1000000 &&
+        data.currency == 'INR' &&
+        data.status in ['FREE_TRIAL_ACTIVE', 'ACTIVE', 'EXPIRING_SOON', 'EXPIRED', 'PAYMENT_PENDING', 'PAYMENT_VERIFICATION_PENDING', 'SUSPENDED'] &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidSubscriptionPayment(data, payId) {
+      return data.keys().hasAll([
+          'payment_id', 'distributor_id', 'amount', 'currency', 'payment_mode',
+          'upi_reference', 'status', 'submitted_by', 'submitted_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'payment_id', 'distributor_id', 'distributor_name', 'amount', 'currency',
+          'payment_mode', 'upi_id_used', 'upi_reference', 'payment_proof_path',
+          'payment_proof_name', 'notes', 'status', 'receipt_number', 'submitted_by',
+          'submitted_at', 'verified_at', 'verified_by', 'rejection_reason', 'updated_at'
+        ]) &&
+        data.payment_id == payId &&
+        isValidId(data.distributor_id) &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000 &&
+        data.currency == 'INR' &&
+        data.payment_mode == 'UPI' &&
+        data.upi_reference is string && data.upi_reference.size() >= 6 && data.upi_reference.size() <= 64 &&
+        data.status in ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED'] &&
+        isValidId(data.submitted_by) &&
+        data.submitted_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidFieldAgent(data, agentId) {
+      return data.keys().hasAll([
+          'agent_id', 'distributor_id', 'name', 'mobile', 'email',
+          'assigned_areas', 'status', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'agent_id', 'distributor_id', 'distributor_name', 'name', 'mobile',
+          'email', 'auth_uid', 'assigned_areas', 'status', 'created_by',
+          'created_at', 'updated_at'
+        ]) &&
+        data.agent_id == agentId &&
+        isValidId(data.distributor_id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
+        data.mobile is string && data.mobile.size() >= 8 && data.mobile.size() <= 20 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.assigned_areas is list && data.assigned_areas.size() <= 40 &&
+        data.status in ['active', 'suspended', 'disabled'] &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidFieldCollection(data, colId) {
+      return data.keys().hasAll([
+          'collection_id', 'distributor_id', 'agent_id', 'retailer_id', 'amount',
+          'payment_mode', 'collection_date', 'submitted_by', 'submitted_at',
+          'status', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'collection_id', 'distributor_id', 'distributor_name', 'agent_id',
+          'agent_name', 'retailer_id', 'retailer_name', 'amount', 'payment_mode',
+          'transaction_reference', 'notes', 'proof_path', 'proof_name',
+          'collection_date', 'submitted_by', 'submitted_at', 'status',
+          'allocation_mode', 'proposed_invoice_ids', 'proposed_allocations', 'is_advance_payment',
+          'ledger_payment_id', 'verified_by', 'verified_at', 'rejection_reason',
+          'correction_note', 'resubmitted_from_collection_id', 'updated_at'
+        ]) &&
+        data.collection_id == colId &&
+        isValidId(data.distributor_id) &&
+        isValidId(data.agent_id) &&
+        isValidId(data.retailer_id) &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+        data.payment_mode in ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'] &&
+        data.collection_date is string && data.collection_date.size() >= 8 && data.collection_date.size() <= 32 &&
+        (!('allocation_mode' in data) || data.allocation_mode == null || data.allocation_mode in ['SINGLE_INVOICE', 'MULTI_INVOICE', 'GENERAL_UNALLOCATED']) &&
+        (!('proposed_invoice_ids' in data) || data.proposed_invoice_ids == null || (data.proposed_invoice_ids is list && data.proposed_invoice_ids.size() <= 30)) &&
+        (!('proposed_allocations' in data) || data.proposed_allocations == null || (data.proposed_allocations is list && data.proposed_allocations.size() <= 30)) &&
+        data.submitted_by is string && data.submitted_by.size() >= 1 && data.submitted_by.size() <= 128 &&
+        data.submitted_at is timestamp &&
+        data.status in ['PENDING_RECONCILIATION', 'VERIFIED', 'REJECTED', 'CORRECTION_REQUESTED'] &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidFieldAgentRetailerAssignment(data, assignmentId) {
+      return data.keys().hasAll([
+          'assignmentId', 'distributorId', 'fieldAgentId', 'retailerId',
+          'assignedBy', 'assignedAt', 'status', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'assignmentId', 'distributorId', 'fieldAgentId', 'retailerId',
+          'assignedBy', 'assignmentSource', 'territoryId', 'territoryLabel',
+          'assignedAt', 'status', 'previousFieldAgentId',
+          'lastVisitAt', 'lastVisitStatus', 'lastVisitRemarks', 'unassignedAt', 'updatedAt'
+        ]) &&
+        data.assignmentId == assignmentId &&
+        isValidId(data.distributorId) &&
+        isValidId(data.fieldAgentId) &&
+        isValidId(data.retailerId) &&
+        isValidId(data.assignedBy) &&
+        isFieldOptEnum(data, 'assignmentSource', ['AUTO_TERRITORY', 'MANUAL']) &&
+        isFieldOptStr(data, 'territoryId', 128) &&
+        isFieldOptStr(data, 'territoryLabel', 200) &&
+        data.status in ['ACTIVE', 'REASSIGNED', 'INACTIVE'] &&
+        isFieldOptStr(data, 'previousFieldAgentId', 128) &&
+        isFieldOptStr(data, 'lastVisitAt', 64) &&
+        isFieldOptEnum(data, 'lastVisitStatus', ['VISITED', 'COLLECTION_DONE', 'PROMISE_TO_PAY', 'SHOP_CLOSED', 'FOLLOW_UP_NEEDED']) &&
+        isFieldOptStr(data, 'lastVisitRemarks', 400) &&
+        isFieldOptStr(data, 'unassignedAt', 64) &&
+        data.assignedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDistributorAgentTerritory(data, territoryId) {
+      return data.keys().hasAll([
+          'territoryId', 'distributorId', 'fieldAgentId', 'district',
+          'pinCodes', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'territoryId', 'distributorId', 'fieldAgentId', 'district',
+          'city', 'area', 'pinCodes', 'territoryName', 'allowSharedCoverage',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.territoryId == territoryId &&
+        isValidId(data.distributorId) &&
+        isValidId(data.fieldAgentId) &&
+        isValidString(data.district, 1, 120) &&
+        isFieldOptStr(data, 'city', 120) &&
+        isFieldOptStr(data, 'area', 160) &&
+        data.pinCodes is list && data.pinCodes.size() <= 30 &&
+        (data.pinCodes.size() == 0 || data.pinCodes[0] is string) &&
+        isFieldOptStr(data, 'territoryName', 160) &&
+        isFieldOptBool(data, 'allowSharedCoverage') &&
+        data.status in ['ACTIVE', 'INACTIVE'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvoiceCollectionAssignment(data, assignmentId) {
+      return data.keys().hasAll([
+          'assignmentId', 'distributorId', 'invoiceId', 'retailerId',
+          'fieldAgentId', 'assignedBy', 'assignedAt', 'status',
+          'outstandingAtAssignment', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'assignmentId', 'distributorId', 'invoiceId', 'retailerId',
+          'fieldAgentId', 'territoryId', 'assignmentSource', 'assignedBy',
+          'assignedAt', 'status', 'outstandingAtAssignment',
+          'previousFieldAgentId', 'reassignedAt', 'updatedAt'
+        ]) &&
+        data.assignmentId == assignmentId &&
+        isValidId(data.distributorId) &&
+        isValidId(data.invoiceId) &&
+        isValidId(data.retailerId) &&
+        isValidId(data.fieldAgentId) &&
+        isFieldOptStr(data, 'territoryId', 128) &&
+        isFieldOptEnum(data, 'assignmentSource', ['AUTO_PIPELINE', 'AUTO_TERRITORY', 'MANUAL']) &&
+        isValidId(data.assignedBy) &&
+        data.status in ['ASSIGNED', 'IN_PROGRESS', 'PARTIALLY_COLLECTED', 'COLLECTED', 'REASSIGNED', 'CLOSED'] &&
+        data.outstandingAtAssignment is number && data.outstandingAtAssignment >= 0 && data.outstandingAtAssignment <= 1000000000 &&
+        isFieldOptStr(data, 'previousFieldAgentId', 128) &&
+        isFieldOptStr(data, 'reassignedAt', 64) &&
+        data.assignedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProcessingJob(data, jobId) {
+      return data.keys().hasAll([
+          'job_id', 'invoice_id', 'distributor_id', 'file_hash',
+          'processing_version', 'idempotency_key', 'status', 'attempt_count',
+          'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'job_id', 'invoice_id', 'distributor_id', 'file_hash',
+          'processing_version', 'idempotency_key', 'status', 'provider', 'model',
+          'attempt_count', 'quota_exhausted', 'next_retry_at', 'last_error', 'error_code',
+          'created_at', 'updated_at'
+        ]) &&
+        data.job_id == jobId &&
+        isValidId(data.invoice_id) &&
+        isValidId(data.distributor_id) &&
+        isValidString(data.file_hash, 16, 128) &&
+        isValidString(data.processing_version, 1, 64) &&
+        isValidString(data.idempotency_key, 16, 200) &&
+        data.status in ['QUEUED', 'RUNNING', 'COMPLETED', 'NEEDS_RETRY', 'FAILED'] &&
+        isOptStr(data.get('provider', ''), 64) &&
+        isOptStr(data.get('model', ''), 128) &&
+        data.attempt_count is number && data.attempt_count >= 1 && data.attempt_count <= 50 &&
+        isOptBool(data.get('quota_exhausted', false)) &&
+        isOptStr(data.get('next_retry_at', ''), 64) &&
+        isOptStr(data.get('last_error', ''), 500) &&
+        isOptStr(data.get('error_code', ''), 80) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidExtractionLog(data, logId) {
+      return data.keys().hasAll([
+          'log_id', 'invoice_id', 'distributor_id', 'provider', 'model',
+          'status', 'duration_ms', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'log_id', 'invoice_id', 'job_id', 'distributor_id', 'provider', 'model',
+          'status', 'duration_ms', 'confidence', 'error_code', 'error_message',
+          'retry_after_ms', 'quota_exhausted', 'created_at'
+        ]) &&
+        data.log_id == logId &&
+        isValidId(data.invoice_id) &&
+        isValidId(data.distributor_id) &&
+        isOptStr(data.get('job_id', ''), 128) &&
+        isValidString(data.provider, 1, 64) &&
+        isValidString(data.model, 1, 128) &&
+        data.status in ['SUCCESS', 'RATE_LIMITED', 'QUOTA_EXHAUSTED', 'FAILED', 'SKIPPED_CIRCUIT_OPEN'] &&
+        data.duration_ms is number && data.duration_ms >= 0 && data.duration_ms <= 600000 &&
+        isOptNum(data.get('confidence', null), 1) &&
+        isOptStr(data.get('error_code', ''), 80) &&
+        isOptStr(data.get('error_message', ''), 500) &&
+        isOptNum(data.get('retry_after_ms', 0), 172800000) &&
+        isOptBool(data.get('quota_exhausted', false)) &&
+        data.created_at is timestamp;
+    }
+
+    // --- Manufacturer Intelligence & Analytical Warehouse Validation Blueprints ---
+    function isValidManufacturerUser(data, docId) {
+      return data.keys().hasAll(['manufacturer_user_id', 'manufacturer_id', 'email', 'display_name', 'status', 'created_by', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['manufacturer_user_id', 'manufacturer_id', 'email', 'display_name', 'job_title', 'status', 'created_by', 'created_at', 'updated_at']) &&
+        data.manufacturer_user_id == docId &&
+        isValidId(data.manufacturer_user_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.email, 3, 200) &&
+        data.email == data.email.lower() &&
+        isValidString(data.display_name, 1, 160) &&
+        isOptionalString(data, 'job_title', 120) &&
+        data.status in ['active', 'suspended', 'disabled'] &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidManufacturerBrandPermission(data, docId) {
+      return data.keys().hasAll(['permission_id', 'manufacturer_id', 'brand', 'allowed_categories', 'report_permissions', 'status', 'updated_by', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['permission_id', 'manufacturer_id', 'brand', 'allowed_categories', 'report_permissions', 'status', 'updated_by', 'created_at', 'updated_at']) &&
+        data.permission_id == docId &&
+        isValidId(data.permission_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.brand, 1, 120) &&
+        data.allowed_categories is list && data.allowed_categories.size() <= 40 && (data.allowed_categories.size() == 0 || data.allowed_categories[0] is string) &&
+        data.report_permissions is list && data.report_permissions.size() <= 20 && (data.report_permissions.size() == 0 || data.report_permissions[0] is string) &&
+        data.status in ['active', 'suspended', 'disabled'] &&
+        isValidId(data.updated_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidProductMaster(data, docId) {
+      return data.keys().hasAll(['product_id', 'manufacturer_id', 'brand', 'category', 'subcategory', 'product_name', 'status', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['product_id', 'manufacturer_id', 'brand', 'category', 'subcategory', 'product_name', 'sku_code', 'hsn_code', 'pack_size', 'mrp', 'status', 'created_at', 'updated_at']) &&
+        data.product_id == docId &&
+        isValidId(data.product_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.brand, 1, 120) &&
+        isValidString(data.category, 1, 120) &&
+        isValidString(data.subcategory, 1, 120) &&
+        isValidString(data.product_name, 1, 240) &&
+        isOptionalString(data, 'sku_code', 80) &&
+        isOptionalString(data, 'hsn_code', 24) &&
+        isOptionalString(data, 'pack_size', 64) &&
+        isFieldOptNum(data, 'mrp', 10000000) &&
+        data.status in ['ACTIVE', 'ARCHIVED'] &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidProductAlias(data, docId) {
+      return data.keys().hasAll(['alias_id', 'raw_text', 'normalized_key', 'confidence', 'review_status', 'sample_count', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly([
+          'alias_id', 'raw_text', 'normalized_key', 'manufacturer_id', 'brand',
+          'category', 'subcategory', 'product_id', 'canonical_product_name',
+          'hsn_code', 'confidence', 'review_status', 'sample_count', 'reviewed_by',
+          'created_at', 'updated_at'
+        ]) &&
+        data.alias_id == docId &&
+        isValidId(data.alias_id) &&
+        isValidString(data.raw_text, 1, 260) &&
+        isValidString(data.normalized_key, 1, 260) &&
+        isFieldOptStr(data, 'manufacturer_id', 128) &&
+        isFieldOptStr(data, 'brand', 120) &&
+        isFieldOptStr(data, 'category', 120) &&
+        isFieldOptStr(data, 'subcategory', 120) &&
+        isFieldOptStr(data, 'product_id', 128) &&
+        isFieldOptStr(data, 'canonical_product_name', 240) &&
+        isFieldOptStr(data, 'hsn_code', 32) &&
+        data.confidence is number && data.confidence >= 0 && data.confidence <= 1 &&
+        data.review_status in ['VERIFIED', 'UNCERTAIN_REQUIRES_REVIEW', 'REJECTED'] &&
+        data.sample_count is number && data.sample_count >= 1 && data.sample_count <= 10000000 &&
+        isFieldOptStr(data, 'reviewed_by', 128) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidProductCategory(data, docId) {
+      return data.keys().hasAll(['category_id', 'category_name', 'subcategories', 'status', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['category_id', 'category_name', 'subcategories', 'default_hsn_prefixes', 'status', 'created_at', 'updated_at']) &&
+        data.category_id == docId &&
+        isValidId(data.category_id) &&
+        isValidString(data.category_name, 1, 120) &&
+        data.subcategories is list && data.subcategories.size() <= 60 && (data.subcategories.size() == 0 || data.subcategories[0] is string) &&
+        isFieldOptList(data, 'default_hsn_prefixes', 30) &&
+        data.status in ['ACTIVE', 'INACTIVE'] &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidAnalyticsDailyProduct(data, docId) {
+      return data.keys().hasAll([
+          'agg_id', 'manufacturer_id', 'brand', 'category', 'subcategory',
+          'product_name', 'sku_or_hsn', 'date', 'month', 'state', 'district',
+          'total_sales_value', 'total_taxable_value', 'total_gst_value',
+          'total_quantity', 'invoice_count', 'distinct_retailer_count',
+          'distinct_distributor_count', 'privacy_threshold_met', 'confidence_score', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'agg_id', 'manufacturer_id', 'brand', 'category', 'subcategory',
+          'product_name', 'sku_or_hsn', 'date', 'month', 'state', 'district',
+          'total_sales_value', 'total_taxable_value', 'total_gst_value',
+          'total_quantity', 'invoice_count', 'distinct_retailer_count',
+          'distinct_distributor_count', 'privacy_threshold_met', 'confidence_score', 'updated_at'
+        ]) &&
+        data.agg_id == docId &&
+        isValidId(data.agg_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.brand, 1, 120) &&
+        isValidString(data.category, 1, 120) &&
+        isValidString(data.subcategory, 1, 120) &&
+        isValidString(data.product_name, 1, 240) &&
+        isValidString(data.sku_or_hsn, 0, 64) &&
+        isValidString(data.date, 4, 24) &&
+        isValidString(data.month, 4, 16) &&
+        isValidString(data.state, 1, 100) &&
+        isValidString(data.district, 1, 120) &&
+        data.total_sales_value is number && data.total_sales_value >= 0 &&
+        data.total_taxable_value is number && data.total_taxable_value >= 0 &&
+        data.total_gst_value is number && data.total_gst_value >= 0 &&
+        data.total_quantity is number && data.total_quantity >= 0 &&
+        data.invoice_count is number && data.invoice_count >= 0 &&
+        data.distinct_retailer_count is number && data.distinct_retailer_count >= 0 &&
+        data.distinct_distributor_count is number && data.distinct_distributor_count >= 0 &&
+        data.privacy_threshold_met is bool &&
+        data.confidence_score is number && data.confidence_score >= 0 && data.confidence_score <= 1 &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidAnalyticsMonthlyProduct(data, docId) {
+      return data.keys().hasAll([
+          'agg_id', 'manufacturer_id', 'brand', 'category', 'subcategory',
+          'product_name', 'month', 'state', 'total_sales_value', 'total_quantity',
+          'invoice_count', 'distinct_retailer_count', 'repeat_retailer_count',
+          'distinct_distributor_count', 'privacy_threshold_met', 'confidence_score', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'agg_id', 'manufacturer_id', 'brand', 'category', 'subcategory',
+          'product_name', 'month', 'state', 'total_sales_value', 'total_quantity',
+          'invoice_count', 'distinct_retailer_count', 'repeat_retailer_count',
+          'distinct_distributor_count', 'mom_growth_pct', 'privacy_threshold_met',
+          'confidence_score', 'updated_at'
+        ]) &&
+        data.agg_id == docId &&
+        isValidId(data.agg_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.brand, 1, 120) &&
+        isValidString(data.category, 1, 120) &&
+        isValidString(data.subcategory, 1, 120) &&
+        isValidString(data.product_name, 1, 240) &&
+        isValidString(data.month, 4, 16) &&
+        isValidString(data.state, 1, 100) &&
+        data.total_sales_value is number && data.total_sales_value >= 0 &&
+        data.total_quantity is number && data.total_quantity >= 0 &&
+        data.invoice_count is number && data.invoice_count >= 0 &&
+        data.distinct_retailer_count is number && data.distinct_retailer_count >= 0 &&
+        data.repeat_retailer_count is number && data.repeat_retailer_count >= 0 &&
+        data.distinct_distributor_count is number && data.distinct_distributor_count >= 0 &&
+        (!('mom_growth_pct' in data) || data.mom_growth_pct == null || data.mom_growth_pct is number) &&
+        data.privacy_threshold_met is bool &&
+        data.confidence_score is number && data.confidence_score >= 0 && data.confidence_score <= 1 &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidAnalyticsGeographic(data, docId) {
+      return data.keys().hasAll([
+          'geo_id', 'manufacturer_id', 'brand', 'category', 'period_month',
+          'state', 'district', 'city', 'pincode_prefix', 'area_tier',
+          'total_sales_value', 'total_quantity', 'invoice_count',
+          'distinct_retailer_count', 'distinct_distributor_count',
+          'privacy_threshold_met', 'confidence_score', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'geo_id', 'manufacturer_id', 'brand', 'category', 'period_month',
+          'state', 'district', 'city', 'pincode_prefix', 'area_tier',
+          'total_sales_value', 'total_quantity', 'invoice_count',
+          'distinct_retailer_count', 'active_outlet_coverage_pct',
+          'distinct_distributor_count', 'growth_pct',
+          'privacy_threshold_met', 'confidence_score', 'updated_at'
+        ]) &&
+        data.geo_id == docId &&
+        isValidId(data.geo_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.brand, 1, 120) &&
+        isValidString(data.category, 1, 120) &&
+        isValidString(data.period_month, 2, 16) &&
+        isValidString(data.state, 1, 100) &&
+        isValidString(data.district, 1, 120) &&
+        isValidString(data.city, 1, 120) &&
+        isValidString(data.pincode_prefix, 1, 12) &&
+        data.area_tier in ['METRO_TIER1', 'URBAN_TIER2', 'SEMI_URBAN_TIER3', 'RURAL', 'UNCLASSIFIED'] &&
+        data.total_sales_value is number && data.total_sales_value >= 0 &&
+        data.total_quantity is number && data.total_quantity >= 0 &&
+        data.invoice_count is number && data.invoice_count >= 0 &&
+        data.distinct_retailer_count is number && data.distinct_retailer_count >= 0 &&
+        (!('active_outlet_coverage_pct' in data) || data.active_outlet_coverage_pct == null || data.active_outlet_coverage_pct is number) &&
+        data.distinct_distributor_count is number && data.distinct_distributor_count >= 0 &&
+        (!('growth_pct' in data) || data.growth_pct == null || data.growth_pct is number) &&
+        data.privacy_threshold_met is bool &&
+        data.confidence_score is number && data.confidence_score >= 0 && data.confidence_score <= 1 &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidAnalyticsDistribution(data, docId) {
+      return data.keys().hasAll([
+          'dist_agg_id', 'manufacturer_id', 'brand', 'category', 'period_month',
+          'state', 'active_distributor_count', 'active_retailer_count',
+          'repeat_retailer_count', 'new_retailer_count', 'inactive_retailer_count',
+          'avg_order_value', 'avg_lines_per_order', 'white_space_districts',
+          'privacy_threshold_met', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'dist_agg_id', 'manufacturer_id', 'brand', 'category', 'period_month',
+          'state', 'active_distributor_count', 'active_retailer_count',
+          'repeat_retailer_count', 'new_retailer_count', 'inactive_retailer_count',
+          'avg_order_value', 'avg_lines_per_order', 'reorder_rate_pct',
+          'white_space_districts', 'privacy_threshold_met', 'updated_at'
+        ]) &&
+        data.dist_agg_id == docId &&
+        isValidId(data.dist_agg_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.brand, 1, 120) &&
+        isValidString(data.category, 1, 120) &&
+        isValidString(data.period_month, 2, 16) &&
+        isValidString(data.state, 1, 100) &&
+        data.active_distributor_count is number && data.active_distributor_count >= 0 &&
+        data.active_retailer_count is number && data.active_retailer_count >= 0 &&
+        data.repeat_retailer_count is number && data.repeat_retailer_count >= 0 &&
+        data.new_retailer_count is number && data.new_retailer_count >= 0 &&
+        data.inactive_retailer_count is number && data.inactive_retailer_count >= 0 &&
+        data.avg_order_value is number && data.avg_order_value >= 0 &&
+        data.avg_lines_per_order is number && data.avg_lines_per_order >= 0 &&
+        (!('reorder_rate_pct' in data) || data.reorder_rate_pct == null || data.reorder_rate_pct is number) &&
+        data.white_space_districts is number && data.white_space_districts >= 0 &&
+        data.privacy_threshold_met is bool &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidAnalyticsDemand(data, docId) {
+      return data.keys().hasAll([
+          'demand_id', 'manufacturer_id', 'brand', 'category', 'subcategory',
+          'state', 'district', 'period_month', 'observed_purchase_value',
+          'observed_purchase_units', 'velocity_tier', 'is_estimated',
+          'privacy_threshold_met', 'confidence_score', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'demand_id', 'manufacturer_id', 'brand', 'category', 'subcategory',
+          'state', 'district', 'period_month', 'observed_purchase_value',
+          'observed_purchase_units', 'estimated_unmet_demand_index',
+          'reorder_cycle_days', 'seasonal_index', 'velocity_tier', 'is_estimated',
+          'privacy_threshold_met', 'confidence_score', 'updated_at'
+        ]) &&
+        data.demand_id == docId &&
+        isValidId(data.demand_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.brand, 1, 120) &&
+        isValidString(data.category, 1, 120) &&
+        isValidString(data.subcategory, 1, 120) &&
+        isValidString(data.state, 1, 100) &&
+        isValidString(data.district, 1, 120) &&
+        isValidString(data.period_month, 2, 16) &&
+        data.observed_purchase_value is number && data.observed_purchase_value >= 0 &&
+        data.observed_purchase_units is number && data.observed_purchase_units >= 0 &&
+        (!('estimated_unmet_demand_index' in data) || data.estimated_unmet_demand_index == null || data.estimated_unmet_demand_index is number) &&
+        (!('reorder_cycle_days' in data) || data.reorder_cycle_days == null || data.reorder_cycle_days is number) &&
+        (!('seasonal_index' in data) || data.seasonal_index == null || data.seasonal_index is number) &&
+        data.velocity_tier in ['FAST_MOVING', 'STEADY', 'SLOW_MOVING', 'INSUFFICIENT_DATA'] &&
+        data.is_estimated is bool &&
+        data.privacy_threshold_met is bool &&
+        data.confidence_score is number && data.confidence_score >= 0 && data.confidence_score <= 1 &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidAnalyticsForecast(data, docId) {
+      return data.keys().hasAll([
+          'forecast_id', 'manufacturer_id', 'brand', 'category', 'state',
+          'horizon_days', 'target_period', 'stockout_risk_level', 'methodology',
+          'assumptions', 'confidence_score', 'based_on_months', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'forecast_id', 'manufacturer_id', 'brand', 'category', 'state',
+          'horizon_days', 'target_period', 'projected_sales_mid', 'projected_sales_low',
+          'projected_sales_high', 'projected_units_mid', 'stockout_risk_level',
+          'methodology', 'assumptions', 'confidence_score', 'based_on_months', 'updated_at'
+        ]) &&
+        data.forecast_id == docId &&
+        isValidId(data.forecast_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.brand, 1, 120) &&
+        isValidString(data.category, 1, 120) &&
+        isValidString(data.state, 1, 100) &&
+        data.horizon_days in [30, 90] &&
+        isValidString(data.target_period, 1, 80) &&
+        isFieldOptNum(data, 'projected_sales_mid', 100000000000) &&
+        isFieldOptNum(data, 'projected_sales_low', 100000000000) &&
+        isFieldOptNum(data, 'projected_sales_high', 100000000000) &&
+        isFieldOptNum(data, 'projected_units_mid', 100000000000) &&
+        data.stockout_risk_level in ['LOW', 'MODERATE', 'HIGH', 'INSUFFICIENT_HISTORY'] &&
+        isValidString(data.methodology, 2, 400) &&
+        data.assumptions is list && data.assumptions.size() <= 15 && (data.assumptions.size() == 0 || data.assumptions[0] is string) &&
+        data.confidence_score is number && data.confidence_score >= 0 && data.confidence_score <= 1 &&
+        data.based_on_months is number && data.based_on_months >= 0 && data.based_on_months <= 240 &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidMetricCatalogEntry(data, docId) {
+      return data.keys().hasAll([
+          'metric_id', 'code_number', 'name', 'domain', 'domain_label',
+          'definition', 'formula', 'unit', 'required_fields', 'aggregation_level',
+          'time_period', 'required_permission', 'is_estimated'
+        ]) &&
+        data.keys().hasOnly([
+          'metric_id', 'code_number', 'name', 'domain', 'domain_label',
+          'definition', 'formula', 'unit', 'required_fields', 'aggregation_level',
+          'time_period', 'required_permission', 'is_estimated', 'updated_at'
+        ]) &&
+        data.metric_id == docId &&
+        isValidId(data.metric_id) &&
+        data.code_number is number && data.code_number >= 1 && data.code_number <= 10000 &&
+        isValidString(data.name, 2, 200) &&
+        isValidString(data.domain, 2, 40) &&
+        isValidString(data.domain_label, 2, 120) &&
+        isValidString(data.definition, 2, 600) &&
+        isValidString(data.formula, 2, 300) &&
+        isValidString(data.unit, 1, 24) &&
+        data.required_fields is list && data.required_fields.size() <= 20 && (data.required_fields.size() == 0 || data.required_fields[0] is string) &&
+        isValidString(data.aggregation_level, 2, 32) &&
+        isValidString(data.time_period, 2, 32) &&
+        isValidString(data.required_permission, 2, 40) &&
+        data.is_estimated is bool &&
+        isFieldOptTs(data, 'updated_at');
+    }
+
+    function isValidAnalyticsDataQuality(data, docId) {
+      return data.keys().hasAll([
+          'quality_id', 'manufacturer_id', 'total_verified_invoices_in_scope',
+          'total_classified_line_items', 'unclassified_line_items_pending_review',
+          'pincode_mapped_coverage_pct', 'gstin_verified_outlet_pct',
+          'avg_extraction_confidence', 'privacy_min_retailers_threshold',
+          'suppressed_cells_count', 'earliest_invoice_date', 'latest_invoice_date',
+          'data_freshness_status', 'last_warehouse_sync_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'quality_id', 'manufacturer_id', 'total_verified_invoices_in_scope',
+          'total_classified_line_items', 'unclassified_line_items_pending_review',
+          'pincode_mapped_coverage_pct', 'gstin_verified_outlet_pct',
+          'avg_extraction_confidence', 'privacy_min_retailers_threshold',
+          'suppressed_cells_count', 'earliest_invoice_date', 'latest_invoice_date',
+          'data_freshness_status', 'last_warehouse_sync_at', 'updated_at'
+        ]) &&
+        data.quality_id == docId &&
+        isValidId(data.quality_id) &&
+        isValidId(data.manufacturer_id) &&
+        data.total_verified_invoices_in_scope is number && data.total_verified_invoices_in_scope >= 0 &&
+        data.total_classified_line_items is number && data.total_classified_line_items >= 0 &&
+        data.unclassified_line_items_pending_review is number && data.unclassified_line_items_pending_review >= 0 &&
+        data.pincode_mapped_coverage_pct is number && data.pincode_mapped_coverage_pct >= 0 && data.pincode_mapped_coverage_pct <= 100 &&
+        data.gstin_verified_outlet_pct is number && data.gstin_verified_outlet_pct >= 0 && data.gstin_verified_outlet_pct <= 100 &&
+        data.avg_extraction_confidence is number && data.avg_extraction_confidence >= 0 && data.avg_extraction_confidence <= 1 &&
+        data.privacy_min_retailers_threshold is number && data.privacy_min_retailers_threshold >= 3 && data.privacy_min_retailers_threshold <= 1000 &&
+        data.suppressed_cells_count is number && data.suppressed_cells_count >= 0 &&
+        isValidString(data.earliest_invoice_date, 0, 32) &&
+        isValidString(data.latest_invoice_date, 0, 32) &&
+        data.data_freshness_status in ['LIVE_WAREHOUSE', 'SPARSE_SAMPLE', 'NO_AUTHORIZED_DATA'] &&
+        isValidString(data.last_warehouse_sync_at, 1, 64) &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidManufacturerReport(data, docId) {
+      return data.keys().hasAll([
+          'report_id', 'manufacturer_id', 'manufacturer_name', 'title',
+          'query_prompt', 'filters_applied', 'date_period_label',
+          'authorized_brands_scope', 'status', 'report_payload',
+          'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'report_id', 'manufacturer_id', 'manufacturer_name', 'title',
+          'query_prompt', 'filters_applied', 'date_period_label',
+          'authorized_brands_scope', 'status', 'report_payload',
+          'created_by', 'created_by_email', 'created_at', 'updated_at'
+        ]) &&
+        data.report_id == docId &&
+        isValidId(data.report_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidString(data.manufacturer_name, 1, 200) &&
+        isValidString(data.title, 2, 240) &&
+        isValidString(data.query_prompt, 1, 1000) &&
+        data.filters_applied is map &&
+        isValidString(data.date_period_label, 1, 120) &&
+        data.authorized_brands_scope is list && data.authorized_brands_scope.size() <= 40 && (data.authorized_brands_scope.size() == 0 || data.authorized_brands_scope[0] is string) &&
+        data.status in ['READY', 'FAILED'] &&
+        data.report_payload is map &&
+        isValidId(data.created_by) &&
+        isFieldOptStr(data, 'created_by_email', 200) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidManufacturerChatMessage(data, docId) {
+      return data.keys().hasAll([
+          'chat_id', 'manufacturer_id', 'session_id', 'role',
+          'response_text', 'created_by', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'chat_id', 'manufacturer_id', 'session_id', 'role', 'prompt',
+          'response_text', 'blocked_privacy_violation', 'chart_spec', 'table_spec',
+          'recommendations', 'linked_report_id', 'ai_model_used', 'confidence_level',
+          'data_coverage_note', 'created_by', 'created_at'
+        ]) &&
+        data.chat_id == docId &&
+        isValidId(data.chat_id) &&
+        isValidId(data.manufacturer_id) &&
+        isValidId(data.session_id) &&
+        data.role in ['user', 'assistant'] &&
+        isFieldOptStr(data, 'prompt', 1500) &&
+        isValidString(data.response_text, 1, 12000) &&
+        isFieldOptBool(data, 'blocked_privacy_violation') &&
+        isFieldOptMap(data, 'chart_spec') &&
+        isFieldOptMap(data, 'table_spec') &&
+        (!('recommendations' in data) || data.recommendations == null || (data.recommendations is list && data.recommendations.size() <= 20)) &&
+        isFieldOptStr(data, 'linked_report_id', 128) &&
+        isFieldOptStr(data, 'ai_model_used', 80) &&
+        isFieldOptEnum(data, 'confidence_level', ['HIGH', 'MEDIUM', 'LOW']) &&
+        isFieldOptStr(data, 'data_coverage_note', 500) &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidManufacturerReportJob(data, docId) {
+      return data.keys().hasAll([
+          'job_id', 'manufacturer_id', 'query_prompt', 'status',
+          'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'job_id', 'manufacturer_id', 'report_id', 'query_prompt',
+          'status', 'error_message', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.job_id == docId &&
+        isValidId(data.job_id) &&
+        isValidId(data.manufacturer_id) &&
+        isFieldOptStr(data, 'report_id', 128) &&
+        isValidString(data.query_prompt, 1, 1000) &&
+        data.status in ['QUEUED', 'RUNNING', 'COMPLETED', 'FAILED'] &&
+        isFieldOptStr(data, 'error_message', 500) &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Startup connection test document (non-sensitive ping)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // 1. Users (PII isolated to owner or admin; zero self-assigned role escalation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isEmailVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (isBootstrapAdmin() && userId == request.auth.uid && incoming().role == 'admin' && incoming().status == 'active') ||
+          (
+            userId == request.auth.uid &&
+            'email' in request.auth.token &&
+            request.auth.token.email is string &&
+            incoming().email.lower() == request.auth.token.email.lower() &&
+            incoming().status == 'active' &&
+            ('entity_id' in incoming()) &&
+            isValidId(incoming().entity_id) && (
+              (
+                exists(/databases/$(database)/documents/email_role_bindings/$(incoming().entity_id)) &&
+                get(/databases/$(database)/documents/email_role_bindings/$(incoming().entity_id)).data.email.lower() == request.auth.token.email.lower() &&
+                get(/databases/$(database)/documents/email_role_bindings/$(incoming().entity_id)).data.role == incoming().role &&
+                get(/databases/$(database)/documents/email_role_bindings/$(incoming().entity_id)).data.status == 'active'
+              ) ||
+              (
+                incoming().role == 'manufacturer' &&
+                exists(/databases/$(database)/documents/manufacturers/$(incoming().entity_id)) &&
+                get(/databases/$(database)/documents/manufacturers/$(incoming().entity_id)).data.status == 'active' &&
+                ('authorized_user_emails' in get(/databases/$(database)/documents/manufacturers/$(incoming().entity_id)).data) &&
+                request.auth.token.email.lower() in get(/databases/$(database)/documents/manufacturers/$(incoming().entity_id)).data.authorized_user_emails
+              )
+            )
+          )
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().uid == existing().uid &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().entity_id == existing().entity_id &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['display_name', 'phone', 'updated_at'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 2. Email Role Bindings (Admin creates; matching verified user can read their own binding to onboard)
+    match /email_role_bindings/{bindingId} {
+      allow get: if isValidId(bindingId) && (
+        isAdmin() ||
+        (
+          isEmailVerified() &&
+          resource != null &&
+          'email' in request.auth.token &&
+          request.auth.token.email is string &&
+          existing().email == request.auth.token.email.lower()
+        )
+      );
+      allow list: if (
+        isEmailVerified() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        resource.data.email == request.auth.token.email.lower()
+      ) || isAdmin();
+      allow create: if isValidId(bindingId) && isValidEmailBinding(incoming(), bindingId) &&
+        incoming().created_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (
+            isActiveDistributor() &&
+            incoming().role == 'field_agent' &&
+            exists(/databases/$(database)/documents/field_agents/$(incoming().entity_id)) &&
+            get(/databases/$(database)/documents/field_agents/$(incoming().entity_id)).data.distributor_id == userEntityId()
+          )
+        );
+      allow update: if isValidId(bindingId) && isValidEmailBinding(incoming(), bindingId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().created_by == existing().created_by &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (
+            isActiveDistributor() &&
+            existing().role == 'field_agent' &&
+            incoming().role == 'field_agent' &&
+            incoming().entity_id == existing().entity_id &&
+            exists(/databases/$(database)/documents/field_agents/$(existing().entity_id)) &&
+            get(/databases/$(database)/documents/field_agents/$(existing().entity_id)).data.distributor_id == userEntityId()
+          )
+        );
+      allow delete: if isAdmin() && isValidId(bindingId);
+    }
+
+    // 3. Distributors (Admin full access; distributor or assigned field agent can read own org record)
+    match /distributors/{distributorId} {
+      allow get: if isValidId(distributorId) && (
+        isAdmin() ||
+        (isActiveDistributor() && userEntityId() == distributorId) ||
+        (isActiveFieldAgent() && fieldAgentDistributorId() == distributorId)
+      );
+      allow list: if isAdmin() || (isActiveDistributor() && resource.data.distributor_id == userEntityId());
+      allow create: if isAdmin() && isValidId(distributorId) && isValidDistributor(incoming(), distributorId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time;
+      allow update: if isAdmin() && isValidId(distributorId) && isValidDistributor(incoming(), distributorId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time;
+      allow delete: if isAdmin() && isValidId(distributorId);
+    }
+
+    // 4. Retailers (Admin full access; distributor reads assigned OR mapped retailers; retailer reads own profile)
+    match /retailers/{retailerId} {
+      allow get: if isValidId(retailerId) && (
+        isAdmin() ||
+        (isActiveRetailer() && userEntityId() == retailerId) ||
+        (isActiveDistributor() && resource != null && (
+          existing().assigned_distributor_id == userEntityId() ||
+          exists(/databases/$(database)/documents/distributor_retailer_mapping/$(userEntityId() + '__' + retailerId))
+        )) ||
+        (isActiveFieldAgent() && resource != null && isRetailerAssignedToAgent(retailerId))
+      );
+      allow list: if isAdmin() ||
+        (isActiveRetailer() && resource.data.retailer_id == userEntityId()) ||
+        (isActiveDistributor() && resource.data.assigned_distributor_id == userEntityId());
+      allow create: if isValidId(retailerId) && isValidRetailer(incoming(), retailerId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (
+            isActiveDistributor() &&
+            incoming().assigned_distributor_id == userEntityId() &&
+            incoming().status == 'active' &&
+            (
+              (('is_provisional' in incoming()) && incoming().is_provisional == true) ||
+              (('registration_source' in incoming()) && incoming().registration_source == 'AUTO_INVOICE_REGISTRATION')
+            )
+          )
+        );
+      allow update: if isAdmin() && isValidId(retailerId) && isValidRetailer(incoming(), retailerId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time;
+      allow delete: if isAdmin() && isValidId(retailerId);
+    }
+
+    // 4A. Retailer Identity Keys (Atomic cross-distributor uniqueness index; exact GET only for distributors, NO list enumeration!)
+    match /retailer_identity_keys/{keyId} {
+      allow get: if isValidId(keyId) && (isAdmin() || isActiveDistributor());
+      allow list: if isAdmin();
+      allow create: if isValidId(keyId) &&
+        isValidRetailerIdentityKey(incoming(), keyId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time &&
+        (isAdmin() || isActiveDistributor());
+      allow update: if isAdmin() &&
+        isValidId(keyId) &&
+        isValidRetailerIdentityKey(incoming(), keyId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time;
+      allow delete: if isAdmin() && isValidId(keyId);
+    }
+
+    // 4A-2. Monotonic System Counters (e.g. RPT-000001 retailer code allocation)
+    match /system_counters/{counterId} {
+      allow get: if counterId == 'retailer_seq' && (isAdmin() || isActiveDistributor());
+      allow list: if isAdmin();
+      allow create: if counterId == 'retailer_seq' &&
+        (isAdmin() || isActiveDistributor()) &&
+        incoming().keys().hasOnly(['counter_id', 'next_value', 'updated_at']) &&
+        incoming().counter_id == 'retailer_seq' &&
+        incoming().next_value is number &&
+        incoming().updated_at == request.time;
+      allow update: if counterId == 'retailer_seq' &&
+        (isAdmin() || isActiveDistributor()) &&
+        incoming().keys().hasOnly(['counter_id', 'next_value', 'updated_at']) &&
+        incoming().next_value is number &&
+        incoming().next_value >= existing().next_value &&
+        incoming().updated_at == request.time;
+      allow delete: if false;
+    }
+
+    // 4B. Distributor-Retailer Mapping (Many-to-many relationship table; never overwrites other distributors' mappings)
+    match /distributor_retailer_mapping/{mappingId} {
+      allow get: if isValidId(mappingId) && (
+        isAdmin() ||
+        (isActiveDistributor() && (resource == null || existing().distributor_id == userEntityId())) ||
+        (isActiveFieldAgent() && resource != null && existing().distributor_id == fieldAgentDistributorId()) ||
+        (isActiveRetailer() && resource != null && existing().retailer_id == userEntityId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributor_id == userEntityId()) ||
+        (isActiveFieldAgent() && resource.data.distributor_id == fieldAgentDistributorId()) ||
+        (isActiveRetailer() && resource.data.retailer_id == userEntityId());
+      allow create: if isValidId(mappingId) &&
+        isValidDistributorRetailerMapping(incoming(), mappingId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributor_id == userEntityId())
+        );
+      allow update: if isValidId(mappingId) &&
+        isValidDistributorRetailerMapping(incoming(), mappingId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().distributor_id == existing().distributor_id &&
+        incoming().retailer_id == existing().retailer_id &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && existing().distributor_id == userEntityId())
+        );
+      allow delete: if isAdmin() && isValidId(mappingId);
+    }
+
+    // 5. Manufacturers (Admin manages; active distributors/retailers read catalog; active manufacturer reads ONLY its own tenant profile)
+    match /manufacturers/{manufacturerId} {
+      allow get: if isValidId(manufacturerId) && (
+        isAdmin() ||
+        isActiveDistributor() ||
+        isActiveRetailer() ||
+        (isActiveManufacturer() && userEntityId() == manufacturerId)
+      );
+      allow list: if isAdmin() ||
+        ((isActiveDistributor() || isActiveRetailer()) && resource.data.status == 'active') ||
+        (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+      allow create: if isAdmin() && isValidId(manufacturerId) && isValidManufacturer(incoming(), manufacturerId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time;
+      allow update: if isAdmin() && isValidId(manufacturerId) && isValidManufacturer(incoming(), manufacturerId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time;
+      allow delete: if isAdmin() && isValidId(manufacturerId);
+    }
+
+    // 6. Invoices (PERMANENT RETENTION: Distributors & Retailers NEVER delete; hide-only for distributor; no false PAID by retailer)
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && (
+        isAdmin() ||
+        (isActiveDistributor() && (resource == null || existing().distributor_id == userEntityId())) ||
+        (isActiveFieldAgent() && resource != null && existing().distributor_id == fieldAgentDistributorId()) ||
+        (isActiveRetailer() && resource != null && existing().retailer_id == userEntityId())
+      );
+
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributor_id == userEntityId()) ||
+        (isActiveFieldAgent() && resource.data.distributor_id == fieldAgentDistributorId()) ||
+        (isActiveRetailer() && resource.data.retailer_id == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(invoiceId) &&
+        request.resource.data.created_by == request.auth.uid &&
+        request.resource.data.created_at == request.time &&
+        request.resource.data.updated_at == request.time &&
+        request.resource.data.distributor_visibility == true &&
+        request.resource.data.payment_status in ['PENDING_EXTRACTION', 'UNPAID'] &&
+        canCreateInvoice(request.resource.data.distributor_id) &&
+        isValidInvoice(request.resource.data, invoiceId);
+
+      allow update: if isEmailVerified() &&
+        isValidId(invoiceId) &&
+        request.resource.data.created_at == resource.data.created_at &&
+        request.resource.data.created_by == resource.data.created_by &&
+        request.resource.data.distributor_id == resource.data.distributor_id &&
+        request.resource.data.original_file_path == resource.data.original_file_path &&
+        request.resource.data.file_hash == resource.data.file_hash &&
+        request.resource.data.updated_at == request.time &&
+        isValidInvoiceUpdate(request.resource.data, invoiceId) &&
+        canUpdateInvoice(request.resource.data, resource.data);
+
+      // Permanent retention rule: ONLY authorized Admins can permanently delete
+      allow delete: if isAdmin() && isValidId(invoiceId);
+    }
+
+    // 7. Invoice Items (Admin & assigned Retailer read; Distributor write-only during backend pipeline — no AI intelligence access)
+    match /invoice_items/{itemId} {
+      allow get: if isValidId(itemId) && (
+        isAdmin() ||
+        (isActiveRetailer() && resource != null && existing().retailer_id == userEntityId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveRetailer() && resource.data.retailer_id == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(itemId) &&
+        isValidInvoiceItem(incoming(), itemId) &&
+        incoming().created_at == request.time &&
+        exists(/databases/$(database)/documents/invoices/$(incoming().invoice_id)) && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributor_id == userEntityId())
+        );
+
+      allow update: if isAdmin() && isValidId(itemId) && isValidInvoiceItem(incoming(), itemId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().invoice_id == existing().invoice_id;
+
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // 8. Invoice Events (Admin-only AI Processing & Document Access Monitor read; append-only create)
+    match /invoice_events/{eventId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isEmailVerified() &&
+        isValidId(eventId) &&
+        isValidInvoiceEvent(incoming(), eventId) &&
+        incoming().actor_uid == request.auth.uid &&
+        incoming().created_at == request.time &&
+        exists(/databases/$(database)/documents/invoices/$(incoming().invoice_id)) && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributor_id == userEntityId()) ||
+          (isActiveRetailer() && incoming().retailer_id == userEntityId()) ||
+          (isActiveFieldAgent() && incoming().distributor_id == fieldAgentDistributorId())
+        );
+
+      allow update, delete: if false;
+    }
+
+    // 9. WhatsApp Logs (Admin reads all; Distributor reads ONLY own messages; controlled create/update)
+    match /whatsapp_logs/{logId} {
+      allow get: if isValidId(logId) && (
+        isAdmin() ||
+        (isActiveDistributor() && resource != null && existing().distributor_id == userEntityId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributor_id == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(logId) &&
+        isValidWhatsAppLog(incoming(), logId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time &&
+        exists(/databases/$(database)/documents/invoices/$(incoming().invoice_id)) && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributor_id == userEntityId())
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(logId) &&
+        isValidWhatsAppLog(incoming(), logId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().invoice_id == existing().invoice_id &&
+        incoming().distributor_id == existing().distributor_id &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && existing().distributor_id == userEntityId())
+        );
+
+      allow delete: if false;
+    }
+
+    // 10. Payments (Retailer submits SUBMITTED confirmation; ONLY Admin verifies/rejects)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (
+        isAdmin() ||
+        (isActiveRetailer() && resource != null && existing().retailer_id == userEntityId()) ||
+        (isActiveDistributor() && resource != null && existing().distributor_id == userEntityId()) ||
+        (isActiveFieldAgent() && resource != null && existing().distributor_id == fieldAgentDistributorId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveRetailer() && resource.data.retailer_id == userEntityId()) ||
+        (isActiveDistributor() && resource.data.distributor_id == userEntityId()) ||
+        (isActiveFieldAgent() && resource.data.distributor_id == fieldAgentDistributorId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(paymentId) &&
+        isValidPaymentRecord(incoming(), paymentId) &&
+        incoming().submitted_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (
+            isActiveRetailer() &&
+            exists(/databases/$(database)/documents/invoices/$(incoming().invoice_id)) &&
+            incoming().retailer_id == userEntityId() &&
+            incoming().status == 'SUBMITTED' &&
+            !('verified_by' in incoming())
+          ) ||
+          (
+            isActiveDistributor() &&
+            incoming().distributor_id == userEntityId() &&
+            incoming().status == 'VERIFIED' &&
+            incoming().verified_by == request.auth.uid
+          )
+        );
+
+      allow update: if isValidId(paymentId) &&
+        isValidPaymentRecord(incoming(), paymentId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().distributor_id == existing().distributor_id &&
+        incoming().retailer_id == existing().retailer_id &&
+        incoming().submitted_by == existing().submitted_by &&
+        incoming().updated_at == request.time &&
+        canUpdatePayment(incoming(), existing());
+
+      allow delete: if false;
+    }
+
+    // 10B. Credit Notes & Adjustments (Admin-approved ledger adjustments; Retailer reads own approved; immutable)
+    match /credit_adjustments/{adjustmentId} {
+      allow get: if isValidId(adjustmentId) && (
+        isAdmin() ||
+        (isActiveRetailer() && resource != null && existing().retailer_id == userEntityId() && existing().status == 'APPROVED') ||
+        (isActiveDistributor() && resource != null && existing().distributor_id == userEntityId() && existing().status == 'APPROVED') ||
+        (isActiveFieldAgent() && resource != null && existing().distributor_id == fieldAgentDistributorId() && existing().status == 'APPROVED')
+      );
+      allow list: if isAdmin() ||
+        (isActiveRetailer() && resource.data.retailer_id == userEntityId() && resource.data.status == 'APPROVED') ||
+        (isActiveDistributor() && resource.data.distributor_id == userEntityId() && resource.data.status == 'APPROVED') ||
+        (isActiveFieldAgent() && resource.data.distributor_id == fieldAgentDistributorId() && resource.data.status == 'APPROVED');
+
+      allow create: if isAdmin() &&
+        isValidId(adjustmentId) &&
+        isValidCreditAdjustment(incoming(), adjustmentId) &&
+        incoming().approved_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(adjustmentId) &&
+        isValidCreditAdjustment(incoming(), adjustmentId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().retailer_id == existing().retailer_id &&
+        incoming().updated_at == request.time;
+
+      allow delete: if false;
+    }
+
+    // 11. Audit Logs (Strictly append-only; readable only by Admin)
+    match /audit_logs/{logId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isEmailVerified() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming(), logId) &&
+        incoming().actor_uid == request.auth.uid &&
+        incoming().created_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().actor_role == 'distributor') ||
+          (isActiveRetailer() && incoming().actor_role == 'retailer') ||
+          (isActiveManufacturer() && incoming().actor_role == 'manufacturer') ||
+          (isActiveFieldAgent() && incoming().actor_role == 'field_agent')
+        );
+
+      allow update, delete: if false;
+    }
+
+    // 12. System Settings (Non-secret platform config; Admin writes; public_portal_config holds only distributor_registration_enabled flag)
+    match /system_settings/{settingId} {
+      allow get: if isValidId(settingId) && (
+        settingId == 'public_portal_config' ||
+        isAdmin() ||
+        ((isActiveDistributor() || isActiveRetailer() || isActiveManufacturer() || isActiveFieldAgent()) && settingId == 'platform_config')
+      );
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(settingId) &&
+        isValidSystemSetting(incoming(), settingId) &&
+        incoming().updated_by == request.auth.uid &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(settingId) &&
+        isValidSystemSetting(incoming(), settingId) &&
+        incoming().updated_by == request.auth.uid &&
+        incoming().updated_at == request.time;
+
+      allow delete: if false;
+    }
+
+    // 13. Invoice Processing Jobs (Persistent idempotency queue & quota cooldown state)
+    match /invoice_processing_jobs/{jobId} {
+      allow get: if isValidId(jobId) && (
+        isAdmin() ||
+        (isActiveDistributor() && (resource == null || existing().distributor_id == userEntityId()))
+      );
+      allow list: if isAdmin() || (isActiveDistributor() && resource.data.distributor_id == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(jobId) &&
+        isValidProcessingJob(incoming(), jobId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributor_id == userEntityId())
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(jobId) &&
+        isValidProcessingJob(incoming(), jobId) &&
+        incoming().job_id == existing().job_id &&
+        incoming().invoice_id == existing().invoice_id &&
+        incoming().distributor_id == existing().distributor_id &&
+        incoming().idempotency_key == existing().idempotency_key &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && existing().distributor_id == userEntityId())
+        );
+
+      allow delete: if isAdmin() && isValidId(jobId);
+    }
+
+    // 14. Invoice Extraction Logs (Admin-only read; strictly append-only audit trail for AI/OCR calls)
+    match /invoice_extraction_logs/{logId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isEmailVerified() &&
+        isValidId(logId) &&
+        isValidExtractionLog(incoming(), logId) &&
+        incoming().created_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributor_id == userEntityId())
+        );
+
+      allow update, delete: if false;
+    }
+
+    // 15. Manufacturer Users (Admin writes; owning Manufacturer tenant reads)
+    match /manufacturer_users/{mfrUserId} {
+      allow get: if isValidId(mfrUserId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(mfrUserId) &&
+        isValidManufacturerUser(incoming(), mfrUserId) &&
+        incoming().created_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time &&
+        exists(/databases/$(database)/documents/manufacturers/$(incoming().manufacturer_id));
+
+      allow update: if isAdmin() &&
+        isValidId(mfrUserId) &&
+        isValidManufacturerUser(incoming(), mfrUserId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(mfrUserId);
+    }
+
+    // 16. Manufacturer Brand Permissions (Admin writes; owning Manufacturer tenant reads)
+    match /manufacturer_brand_permissions/{permId} {
+      allow get: if isValidId(permId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(permId) &&
+        isValidManufacturerBrandPermission(incoming(), permId) &&
+        incoming().updated_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time &&
+        exists(/databases/$(database)/documents/manufacturers/$(incoming().manufacturer_id));
+
+      allow update: if isAdmin() &&
+        isValidId(permId) &&
+        isValidManufacturerBrandPermission(incoming(), permId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_by == request.auth.uid &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(permId);
+    }
+
+    // 17. Product Master (Admin manages canonical SKU catalog; owning Manufacturer reads its own SKUs)
+    match /product_master/{productId} {
+      allow get: if isValidId(productId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(productId) &&
+        isValidProductMaster(incoming(), productId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time &&
+        exists(/databases/$(database)/documents/manufacturers/$(incoming().manufacturer_id));
+
+      allow update: if isAdmin() &&
+        isValidId(productId) &&
+        isValidProductMaster(incoming(), productId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // 18. Product Aliases & Uncertain Brand Human-Review Queue (Admin ONLY — raw invoice descriptions never exposed to manufacturers)
+    match /product_aliases/{aliasId} {
+      allow get: if isAdmin() && isValidId(aliasId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(aliasId) &&
+        isValidProductAlias(incoming(), aliasId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(aliasId) &&
+        isValidProductAlias(incoming(), aliasId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(aliasId);
+    }
+
+    // 19. Product Categories Taxonomy (Admin writes; active Manufacturers read active categories)
+    match /product_categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().status == 'ACTIVE')
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.status == 'ACTIVE');
+
+      allow create: if isAdmin() &&
+        isValidId(categoryId) &&
+        isValidProductCategory(incoming(), categoryId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(categoryId) &&
+        isValidProductCategory(incoming(), categoryId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    // 20. Analytics Daily Product Aggregates (Sanitized warehouse; strictly scoped by manufacturer_id)
+    match /analytics_daily_product/{aggId} {
+      allow get: if isValidId(aggId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(aggId) &&
+        isValidAnalyticsDailyProduct(incoming(), aggId) &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(aggId) &&
+        isValidAnalyticsDailyProduct(incoming(), aggId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(aggId);
+    }
+
+    // 21. Analytics Monthly Product Aggregates
+    match /analytics_monthly_product/{aggId} {
+      allow get: if isValidId(aggId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(aggId) &&
+        isValidAnalyticsMonthlyProduct(incoming(), aggId) &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(aggId) &&
+        isValidAnalyticsMonthlyProduct(incoming(), aggId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(aggId);
+    }
+
+    // 22. Analytics Geographic Aggregates
+    match /analytics_geographic/{geoId} {
+      allow get: if isValidId(geoId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(geoId) &&
+        isValidAnalyticsGeographic(incoming(), geoId) &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(geoId) &&
+        isValidAnalyticsGeographic(incoming(), geoId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(geoId);
+    }
+
+    // 23. Analytics Distribution Aggregates
+    match /analytics_distribution/{distAggId} {
+      allow get: if isValidId(distAggId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(distAggId) &&
+        isValidAnalyticsDistribution(incoming(), distAggId) &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(distAggId) &&
+        isValidAnalyticsDistribution(incoming(), distAggId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(distAggId);
+    }
+
+    // 24. Analytics Demand Aggregates
+    match /analytics_demand/{demandId} {
+      allow get: if isValidId(demandId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(demandId) &&
+        isValidAnalyticsDemand(incoming(), demandId) &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(demandId) &&
+        isValidAnalyticsDemand(incoming(), demandId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(demandId);
+    }
+
+    // 25. Analytics Forecasts
+    match /analytics_forecasts/{forecastId} {
+      allow get: if isValidId(forecastId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(forecastId) &&
+        isValidAnalyticsForecast(incoming(), forecastId) &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(forecastId) &&
+        isValidAnalyticsForecast(incoming(), forecastId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(forecastId);
+    }
+
+    // 26. Analytics Metric Catalog (1,000-Metric Metadata Definitions)
+    match /analytics_metric_catalog/{metricId} {
+      allow get: if isValidId(metricId) && (isAdmin() || isActiveManufacturer());
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.code_number >= 1);
+
+      allow create: if isAdmin() &&
+        isValidId(metricId) &&
+        isValidMetricCatalogEntry(incoming(), metricId);
+
+      allow update: if isAdmin() &&
+        isValidId(metricId) &&
+        isValidMetricCatalogEntry(incoming(), metricId);
+
+      allow delete: if isAdmin() && isValidId(metricId);
+    }
+
+    // 27. Analytics Data Quality Summary
+    match /analytics_data_quality/{qualityId} {
+      allow get: if isValidId(qualityId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && (qualityId == userEntityId() || (resource != null && existing().manufacturer_id == userEntityId())))
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isAdmin() &&
+        isValidId(qualityId) &&
+        isValidAnalyticsDataQuality(incoming(), qualityId) &&
+        incoming().updated_at == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(qualityId) &&
+        isValidAnalyticsDataQuality(incoming(), qualityId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().updated_at == request.time;
+
+      allow delete: if isAdmin() && isValidId(qualityId);
+    }
+
+    // 28. Manufacturer Consulting Reports (Strictly isolated to owning Manufacturer or Admin)
+    match /manufacturer_reports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(reportId) &&
+        isValidManufacturerReport(incoming(), reportId) &&
+        incoming().created_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time &&
+        exists(/databases/$(database)/documents/manufacturers/$(incoming().manufacturer_id)) && (
+          isAdmin() ||
+          (isActiveManufacturer() && incoming().manufacturer_id == userEntityId())
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(reportId) &&
+        isValidManufacturerReport(incoming(), reportId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().created_by == existing().created_by &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (
+            isActiveManufacturer() &&
+            existing().manufacturer_id == userEntityId() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'status', 'updated_at'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    // 29. Manufacturer AI Analyst Chat History (Append-only; isolated to owning Manufacturer or Admin)
+    match /manufacturer_chat_history/{chatId} {
+      allow get: if isValidId(chatId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(chatId) &&
+        isValidManufacturerChatMessage(incoming(), chatId) &&
+        incoming().created_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        exists(/databases/$(database)/documents/manufacturers/$(incoming().manufacturer_id)) && (
+          isAdmin() ||
+          (isActiveManufacturer() && incoming().manufacturer_id == userEntityId())
+        );
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(chatId);
+    }
+
+    // 30. Manufacturer Report Generation Jobs
+    match /manufacturer_report_jobs/{jobId} {
+      allow get: if isValidId(jobId) && (
+        isAdmin() ||
+        (isActiveManufacturer() && resource != null && existing().manufacturer_id == userEntityId())
+      );
+      allow list: if isAdmin() || (isActiveManufacturer() && resource.data.manufacturer_id == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(jobId) &&
+        isValidManufacturerReportJob(incoming(), jobId) &&
+        incoming().created_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time &&
+        exists(/databases/$(database)/documents/manufacturers/$(incoming().manufacturer_id)) && (
+          isAdmin() ||
+          (isActiveManufacturer() && incoming().manufacturer_id == userEntityId())
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(jobId) &&
+        isValidManufacturerReportJob(incoming(), jobId) &&
+        incoming().manufacturer_id == existing().manufacturer_id &&
+        incoming().created_by == existing().created_by &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (
+            isActiveManufacturer() &&
+            existing().manufacturer_id == userEntityId() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['report_id', 'status', 'error_message', 'updated_at'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(jobId);
+    }
+
+    // 31. Distributor Subscriptions (Admin manages; Distributor reads own + creates initial 3-month free trial)
+    match /distributor_subscriptions/{distributorId} {
+      allow get: if isValidId(distributorId) && (
+        isAdmin() ||
+        (isActiveDistributor() && userEntityId() == distributorId)
+      );
+      allow list: if isAdmin() || (isActiveDistributor() && resource.data.distributor_id == userEntityId());
+
+      allow create: if isValidId(distributorId) &&
+        isValidDistributorSubscription(incoming(), distributorId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (
+            isActiveDistributor() &&
+            userEntityId() == distributorId &&
+            incoming().plan_id == 'ONBOARDING_FREE_3M' &&
+            incoming().amount == 0 &&
+            incoming().status == 'FREE_TRIAL_ACTIVE'
+          )
+        );
+
+      allow update: if isAdmin() &&
+        isValidId(distributorId) &&
+        isValidDistributorSubscription(incoming(), distributorId) &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time;
+
+      allow delete: if false;
+    }
+
+    // 32. Subscription Payments (Distributor submits PENDING_VERIFICATION only; ONLY Admin verifies/rejects)
+    match /subscription_payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (
+        isAdmin() ||
+        (isActiveDistributor() && resource != null && existing().distributor_id == userEntityId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributor_id == userEntityId());
+
+      allow create: if isValidId(paymentId) &&
+        isValidSubscriptionPayment(incoming(), paymentId) &&
+        incoming().submitted_by == request.auth.uid &&
+        incoming().submitted_at == request.time &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (
+            isActiveDistributor() &&
+            incoming().distributor_id == userEntityId() &&
+            incoming().status == 'PENDING_VERIFICATION' &&
+            !('verified_by' in incoming()) &&
+            !('verified_at' in incoming())
+          )
+        );
+
+      allow update: if isAdmin() &&
+        isValidId(paymentId) &&
+        isValidSubscriptionPayment(incoming(), paymentId) &&
+        incoming().distributor_id == existing().distributor_id &&
+        incoming().submitted_by == existing().submitted_by &&
+        incoming().submitted_at == existing().submitted_at &&
+        incoming().updated_at == request.time;
+
+      allow delete: if false;
+    }
+
+    // 33. Field Agents (Admin & owning Distributor manage; Field Agent reads ONLY own profile)
+    match /field_agents/{agentId} {
+      allow get: if isValidId(agentId) && (
+        isAdmin() ||
+        (isActiveDistributor() && (resource == null || existing().distributor_id == userEntityId())) ||
+        (isActiveFieldAgent() && userEntityId() == agentId)
+      );
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributor_id == userEntityId()) ||
+        (isActiveFieldAgent() && resource.data.agent_id == userEntityId());
+
+      allow create: if isValidId(agentId) &&
+        isValidFieldAgent(incoming(), agentId) &&
+        incoming().created_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributor_id == userEntityId())
+        );
+
+      allow update: if isValidId(agentId) &&
+        isValidFieldAgent(incoming(), agentId) &&
+        incoming().distributor_id == existing().distributor_id &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && existing().distributor_id == userEntityId())
+        );
+
+      allow delete: if isAdmin() && isValidId(agentId);
+    }
+
+    // 34. Field Collections (Agent creates PENDING_RECONCILIATION; Distributor/Admin verifies or rejects; NEVER deletes)
+    match /field_collections/{collectionId} {
+      allow get: if isValidId(collectionId) && (
+        isAdmin() ||
+        (isActiveDistributor() && resource != null && existing().distributor_id == userEntityId()) ||
+        (isActiveFieldAgent() && resource != null && existing().agent_id == userEntityId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributor_id == userEntityId()) ||
+        (isActiveFieldAgent() && resource.data.agent_id == userEntityId());
+
+      allow create: if isValidId(collectionId) &&
+        isValidFieldCollection(incoming(), collectionId) &&
+        incoming().submitted_by == request.auth.uid &&
+        incoming().submitted_at == request.time &&
+        incoming().updated_at == request.time &&
+        incoming().status == 'PENDING_RECONCILIATION' &&
+        !('verified_by' in incoming()) &&
+        !('ledger_payment_id' in incoming()) && (
+          isAdmin() ||
+          (
+            isActiveFieldAgent() &&
+            incoming().agent_id == userEntityId() &&
+            incoming().distributor_id == fieldAgentDistributorId() &&
+            isRetailerAssignedToAgent(incoming().retailer_id)
+          )
+        );
+
+      allow update: if isValidId(collectionId) &&
+        isValidFieldCollection(incoming(), collectionId) &&
+        incoming().distributor_id == existing().distributor_id &&
+        incoming().agent_id == existing().agent_id &&
+        incoming().retailer_id == existing().retailer_id &&
+        incoming().amount == existing().amount &&
+        incoming().submitted_by == existing().submitted_by &&
+        incoming().submitted_at == existing().submitted_at &&
+        incoming().updated_at == request.time &&
+        (existing().status == 'PENDING_RECONCILIATION' || existing().status == 'CORRECTION_REQUESTED') && (
+          isAdmin() ||
+          (isActiveDistributor() && existing().distributor_id == userEntityId())
+        );
+
+      allow delete: if false;
+    }
+
+    // 35. Field Agent Retailer Assignments (One active primary agent per retailer per distributor; history preserved; never delete)
+    match /field_agent_retailer_assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && (
+        isAdmin() ||
+        (isActiveDistributor() && (resource == null || existing().distributorId == userEntityId())) ||
+        (isActiveFieldAgent() && resource != null && existing().fieldAgentId == userEntityId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributorId == userEntityId()) ||
+        (isActiveFieldAgent() && resource.data.fieldAgentId == userEntityId());
+
+      allow create: if isValidId(assignmentId) &&
+        isValidFieldAgentRetailerAssignment(incoming(), assignmentId) &&
+        incoming().assignedBy == request.auth.uid &&
+        incoming().assignedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)) &&
+        get(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)).data.distributor_id == incoming().distributorId && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributorId == userEntityId())
+        );
+
+      allow update: if isValidId(assignmentId) &&
+        isEmailVerified() &&
+        isValidFieldAgentRetailerAssignment(incoming(), assignmentId) &&
+        incoming().distributorId == existing().distributorId &&
+        incoming().retailerId == existing().retailerId &&
+        incoming().updatedAt == request.time &&
+        canUpdateAssignment(incoming(), existing());
+
+      allow delete: if false;
+    }
+
+    // 36. Payment Allocations (Bill-wise mapping of verified payments to individual invoices; immutable except audited reversal)
+    match /payment_allocations/{allocationId} {
+      allow get: if isValidId(allocationId) && (
+        isAdmin() ||
+        (isActiveDistributor() && (resource == null || existing().distributor_id == userEntityId())) ||
+        (isActiveFieldAgent() && resource != null && existing().distributor_id == fieldAgentDistributorId()) ||
+        (isActiveRetailer() && resource != null && existing().retailer_id == userEntityId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributor_id == userEntityId()) ||
+        (isActiveFieldAgent() && resource.data.distributor_id == fieldAgentDistributorId()) ||
+        (isActiveRetailer() && resource.data.retailer_id == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(allocationId) &&
+        isValidPaymentAllocation(incoming(), allocationId) &&
+        incoming().status == 'ACTIVE' &&
+        incoming().created_by == request.auth.uid &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time &&
+        exists(/databases/$(database)/documents/payments/$(incoming().payment_id)) &&
+        exists(/databases/$(database)/documents/invoices/$(incoming().invoice_id)) && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributor_id == userEntityId())
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(allocationId) &&
+        isValidPaymentAllocation(incoming(), allocationId) &&
+        existing().status == 'ACTIVE' &&
+        incoming().status == 'REVERSED' &&
+        incoming().payment_id == existing().payment_id &&
+        incoming().invoice_id == existing().invoice_id &&
+        incoming().distributor_id == existing().distributor_id &&
+        incoming().retailer_id == existing().retailer_id &&
+        incoming().allocated_amount == existing().allocated_amount &&
+        incoming().created_by == existing().created_by &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time && (
+          isAdmin() ||
+          (isActiveDistributor() && existing().distributor_id == userEntityId())
+        );
+
+      allow delete: if false;
+    }
+
+    // 37. Distributor Agent Territories (Area, District, City & PIN code coverage; strictly distributor-scoped)
+    match /distributor_agent_territories/{territoryId} {
+      allow get: if isValidId(territoryId) && (
+        isAdmin() ||
+        (isActiveDistributor() && (resource == null || existing().distributorId == userEntityId())) ||
+        (isActiveFieldAgent() && resource != null && existing().fieldAgentId == userEntityId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributorId == userEntityId()) ||
+        (isActiveFieldAgent() && resource.data.fieldAgentId == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(territoryId) &&
+        isValidDistributorAgentTerritory(incoming(), territoryId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)) &&
+        get(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)).data.distributor_id == incoming().distributorId && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributorId == userEntityId())
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(territoryId) &&
+        isValidDistributorAgentTerritory(incoming(), territoryId) &&
+        incoming().distributorId == existing().distributorId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)) &&
+        get(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)).data.distributor_id == incoming().distributorId && (
+          isAdmin() ||
+          (
+            isActiveDistributor() &&
+            existing().distributorId == userEntityId() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fieldAgentId', 'district', 'city', 'area', 'pinCodes',
+              'territoryName', 'allowSharedCoverage', 'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 38. Invoice Collection Assignments (Bill-wise task assignment to field agents; reassignment history preserved)
+    match /invoice_collection_assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && (
+        isAdmin() ||
+        (isActiveDistributor() && (resource == null || existing().distributorId == userEntityId())) ||
+        (isActiveFieldAgent() && resource != null && existing().fieldAgentId == userEntityId())
+      );
+      allow list: if isAdmin() ||
+        (isActiveDistributor() && resource.data.distributorId == userEntityId()) ||
+        (isActiveFieldAgent() && resource.data.fieldAgentId == userEntityId());
+
+      allow create: if isEmailVerified() &&
+        isValidId(assignmentId) &&
+        isValidInvoiceCollectionAssignment(incoming(), assignmentId) &&
+        incoming().assignedBy == request.auth.uid &&
+        incoming().assignedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/invoices/$(incoming().invoiceId)) &&
+        exists(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)) &&
+        get(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)).data.distributor_id == incoming().distributorId && (
+          isAdmin() ||
+          (isActiveDistributor() && incoming().distributorId == userEntityId())
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(assignmentId) &&
+        isValidInvoiceCollectionAssignment(incoming(), assignmentId) &&
+        incoming().distributorId == existing().distributorId &&
+        incoming().invoiceId == existing().invoiceId &&
+        incoming().retailerId == existing().retailerId &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)) &&
+        get(/databases/$(database)/documents/field_agents/$(incoming().fieldAgentId)).data.distributor_id == incoming().distributorId && (
+          isAdmin() ||
+          (
+            isActiveDistributor() &&
+            existing().distributorId == userEntityId() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fieldAgentId', 'territoryId', 'assignmentSource', 'assignedBy',
+              'status', 'outstandingAtAssignment', 'previousFieldAgentId', 'reassignedAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "RetailPulse AI",
+  "description": "Enterprise four-portal Indian GST invoice automation and Manufacturer Market Intelligence platform with permanent PDF vault, Zoho CPaaS WhatsApp delivery, privacy-protected brand analytics, and AI consulting reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

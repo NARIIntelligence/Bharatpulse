@@ -1,0 +1,19 @@
+{
+  "invoice_id": "inv_mxzur5rm_kfeh8i0j",
+  "distributor_id": "dist_hil_mxythlmp_c1frt3b3",
+  "uploaded_by": "dMKeImWzoth6TDRch3ScQAcCOml1",
+  "file_name": "original.pdf",
+  "mime_type": "application/pdf",
+  "size_bytes": 673304,
+  "file_hash": "97b43a717277996bc723ac298cb5c9e74009797b9615b38e8d18ef137f4d7b8b",
+  "storage_path": "permanent-invoices/dist_hil_mxythlmp_c1frt3b3/inv_mxzur5rm_kfeh8i0j/original.pdf",
+  "storage_bucket": "dawrfaege.firebasestorage.app",
+  "upload_id": "upl_mxzur5rm_dh75p6za",
+  "created_at": "2026-12-23T08:10:10.736Z",
+  "invoice_number": "2503270024",
+  "invoice_date": "2025-03-27",
+  "due_date": "",
+  "distributor_name": "Greenhandle Product Pvt Ltd",
+  "retailer_name": "Bansal Automobiles",
+  "invoice_amount": 5369
+}

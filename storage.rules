@@ -1,0 +1,180 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny everything — never expose permanent public Firebase Storage URLs
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'houseofnari797@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.matches('^[a-zA-Z0-9_-]{4,128}$');
+    }
+
+    function isValidOriginalFileName(fileName) {
+      return fileName is string &&
+        fileName.matches('^original\\.(pdf|jpg|jpeg|png|webp|xml)$');
+    }
+
+    function isValidInvoiceFile() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 15 * 1024 * 1024 &&
+        (
+          request.resource.contentType == 'application/pdf' ||
+          request.resource.contentType == 'image/jpeg' ||
+          request.resource.contentType == 'image/png' ||
+          request.resource.contentType == 'image/webp' ||
+          request.resource.contentType == 'application/xml' ||
+          request.resource.contentType == 'text/xml'
+        );
+    }
+
+    // NOTE: Cloud Storage Security Rules only support firestore.get() against the (default)
+    // Firestore database. Because this project stores users/roles in a named database
+    // (ai-studio-c6deeda0-a786-4da7-82b8-2453878a21a2), enforce custom claims when present
+    // plus strict UID + folder metadata binding. Backend endpoints also verify distributor
+    // role and entity_id ownership in Firestore before queuing AI processing or returning bytes.
+    function matchesDistributorFolder(distributorId) {
+      return (
+        isBootstrapAdmin() ||
+        !('distributor_id' in request.auth.token) ||
+        request.auth.token.distributor_id == distributorId ||
+        ('role' in request.auth.token && request.auth.token.role == 'admin')
+      );
+    }
+
+    function hasValidUploadMetadata(distributorId, invoiceId) {
+      return request.resource.metadata != null &&
+        'uploaded_by' in request.resource.metadata &&
+        'distributor_id' in request.resource.metadata &&
+        'invoice_id' in request.resource.metadata &&
+        request.resource.metadata.uploaded_by == request.auth.uid &&
+        request.resource.metadata.distributor_id == distributorId &&
+        request.resource.metadata.invoice_id == invoiceId;
+    }
+
+    // Authenticated single-object read ONLY for Admin, matching distributor claim, or uploader.
+    // Never allows list, update, delete, or unauthenticated public reads.
+    function isAuthorizedReader(distributorId) {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        ('role' in request.auth.token && request.auth.token.role == 'admin') ||
+        ('distributor_id' in request.auth.token && request.auth.token.distributor_id == distributorId) ||
+        (resource != null &&
+          resource.metadata != null &&
+          'uploaded_by' in resource.metadata &&
+          resource.metadata.uploaded_by == request.auth.uid)
+      );
+    }
+
+    // Canonical permanent original invoice vault:
+    // - Path: permanent-invoices/{distributorId}/{invoiceId}/original.pdf (or image/xml extension)
+    // - Originals are immutable: update and delete are always denied
+    // - Listing is denied; single-object reads require verified Admin/uploader/owner auth token
+    match /permanent-invoices/{distributorId}/{invoiceId}/{fileName} {
+      allow create: if isSignedIn() &&
+        isValidId(distributorId) &&
+        isValidId(invoiceId) &&
+        isValidOriginalFileName(fileName) &&
+        isValidInvoiceFile() &&
+        matchesDistributorFolder(distributorId) &&
+        hasValidUploadMetadata(distributorId, invoiceId);
+      allow get: if isValidId(distributorId) &&
+        isValidId(invoiceId) &&
+        isValidOriginalFileName(fileName) &&
+        isAuthorizedReader(distributorId);
+      allow list, update, delete: if false;
+    }
+
+    // Legacy read/repair path for historical invoices uploaded prior to permanent-invoices/ migration:
+    // - Path: invoices/{distributorId}/{invoiceId}/original.{ext}
+    // - Keeps originals immutable and non-listable; allows authenticated single-object reads for repair/delivery
+    match /invoices/{distributorId}/{invoiceId}/{fileName} {
+      allow create: if isSignedIn() &&
+        isValidId(distributorId) &&
+        isValidId(invoiceId) &&
+        isValidOriginalFileName(fileName) &&
+        isValidInvoiceFile() &&
+        matchesDistributorFolder(distributorId) &&
+        hasValidUploadMetadata(distributorId, invoiceId);
+      allow get: if isValidId(distributorId) &&
+        isValidId(invoiceId) &&
+        isValidOriginalFileName(fileName) &&
+        isAuthorizedReader(distributorId);
+      allow list, update, delete: if false;
+    }
+
+    function isValidProofImage() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        (
+          request.resource.contentType == 'image/png' ||
+          request.resource.contentType == 'image/jpeg' ||
+          request.resource.contentType == 'image/webp' ||
+          request.resource.contentType == 'application/pdf'
+        );
+    }
+
+    // Exact Admin-uploaded PhonePe UPI QR image (never auto-generated or modified)
+    match /platform-assets/upi-qr/{fileName} {
+      allow get: if isSignedIn() && fileName.matches('^phonepe-qr\\.(png|jpg|jpeg|webp)$');
+      allow create, update: if isSignedIn() &&
+        (isBootstrapAdmin() || ('role' in request.auth.token && request.auth.token.role == 'admin')) &&
+        fileName.matches('^phonepe-qr\\.(png|jpg|jpeg|webp)$') &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 8 * 1024 * 1024 &&
+        (
+          request.resource.contentType == 'image/png' ||
+          request.resource.contentType == 'image/jpeg' ||
+          request.resource.contentType == 'image/webp'
+        );
+      allow list, delete: if false;
+    }
+
+    // Distributor UPI subscription payment screenshots (immutable after upload)
+    match /subscription-proofs/{distributorId}/{paymentId}/{fileName} {
+      allow create: if isSignedIn() &&
+        isValidId(distributorId) &&
+        isValidId(paymentId) &&
+        fileName.matches('^[a-zA-Z0-9_.-]{4,120}$') &&
+        isValidProofImage() &&
+        matchesDistributorFolder(distributorId) &&
+        request.resource.metadata != null &&
+        request.resource.metadata.uploaded_by == request.auth.uid;
+      allow get: if isValidId(distributorId) &&
+        isValidId(paymentId) &&
+        isAuthorizedReader(distributorId);
+      allow list, update, delete: if false;
+    }
+
+    // Field agent cash/UPI collection proof receipts (immutable after upload)
+    match /collection-proofs/{distributorId}/{collectionId}/{fileName} {
+      allow create: if isSignedIn() &&
+        isValidId(distributorId) &&
+        isValidId(collectionId) &&
+        fileName.matches('^[a-zA-Z0-9_.-]{4,120}$') &&
+        isValidProofImage() &&
+        request.resource.metadata != null &&
+        request.resource.metadata.uploaded_by == request.auth.uid;
+      allow get: if isValidId(distributorId) &&
+        isValidId(collectionId) &&
+        isAuthorizedReader(distributorId);
+      allow list, update, delete: if false;
+    }
+  }
+}
